@@ -8,3 +8,6 @@ generated/prisma/
 **/generated/prisma/
 .next/
 **/.next/
+
+__pycache__/
+*.pyc
