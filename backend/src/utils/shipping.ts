@@ -1,3 +1,5 @@
+import { prisma } from "../lib/prisma.js";
+
 const STORE_ADDRESS = "Rua das Flores, Saens Pena, Tijuca, Rio de Janeiro, RJ, Brasil";
 const BASE_FEE = 15;
 
@@ -24,12 +26,33 @@ function distanceInMeters(from: Coordinates, to: Coordinates) {
   return 2 * earthRadius * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
 }
 
-export async function calculateShipping(address: string, coordinates?: Coordinates | null) {
+export function normalizeNeighborhood(neighborhood: string) {
+  return neighborhood
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
+
+export async function calculateShipping(address: string, neighborhood: string, coordinates?: Coordinates | null) {
+  const rate = await prisma.deliveryRate.findUnique({
+    where: { normalizedNeighborhood: normalizeNeighborhood(neighborhood) },
+  });
+  if (rate) {
+    return {
+      distanceMeters: null,
+      fee: Number(rate.fee),
+      method: "neighborhood" as const,
+      neighborhood: rate.neighborhood,
+    };
+  }
+
   const store = await geocode(STORE_ADDRESS);
   const destination = coordinates ?? await geocode(address);
   const distanceMeters = Math.round(distanceInMeters(store, destination));
   const extraBlocks = Math.max(0, Math.ceil((distanceMeters - 1000) / 100));
-  return { distanceMeters, fee: BASE_FEE + extraBlocks * 3 };
+  return { distanceMeters, fee: BASE_FEE + extraBlocks * 3, method: "distance" as const, neighborhood };
 }
 
 export function formatAddress(address: { street: string; number: string; complement?: string | null | undefined; neighborhood: string; city: string; state: string; postalCode: string }) {

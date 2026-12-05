@@ -6,6 +6,7 @@ import categoryRoutes from "./routes/category.routes.js";
 import orderRoutes from "./routes/order.routes.js";
 import addressRoutes from "./routes/address.routes.js";
 import customerRoutes from "./routes/customer.routes.js";
+import shippingRoutes from "./routes/shipping.routes.js";
 import errorMiddleware from "./middlewares/error.middleware.js";
 
 const app = express();
@@ -31,6 +32,7 @@ app.use("/api/categories", categoryRoutes);
 app.use("/api/orders", orderRoutes);
 app.use("/api/addresses", addressRoutes);
 app.use("/api/customers", customerRoutes);
+app.use("/api/shipping", shippingRoutes);
 
 app.use(errorMiddleware);
 

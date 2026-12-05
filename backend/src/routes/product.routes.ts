@@ -37,13 +37,19 @@ router.get("/:id", async (req, res) => {
 router.post("/", requireAuth, requireAdmin, async (req: AuthenticatedRequest, res, next) => {
   try {
     const data = productSchema.parse(req.body);
+    const categoryName = data.category.trim();
+    await prisma.category.upsert({
+      where: { name: categoryName },
+      update: {},
+      create: { name: categoryName },
+    });
 
     const product = await prisma.product.create({
       data: {
         name: data.name,
         description: data.description,
         price: data.price,
-        category: data.category,
+        category: categoryName,
         stock: data.stock,
         imageUrl: data.imageUrl || null,
       },
@@ -58,6 +64,12 @@ router.post("/", requireAuth, requireAdmin, async (req: AuthenticatedRequest, re
 router.put("/:id", requireAuth, requireAdmin, async (req: AuthenticatedRequest, res, next) => {
   try {
     const data = productSchema.parse(req.body);
+    const categoryName = data.category.trim();
+    await prisma.category.upsert({
+      where: { name: categoryName },
+      update: {},
+      create: { name: categoryName },
+    });
 
     const product = await prisma.product.update({
       where: { id: req.params.id },
@@ -65,7 +77,7 @@ router.put("/:id", requireAuth, requireAdmin, async (req: AuthenticatedRequest, 
         name: data.name,
         description: data.description,
         price: data.price,
-        category: data.category,
+        category: categoryName,
         stock: data.stock,
         imageUrl: data.imageUrl || null,
       },

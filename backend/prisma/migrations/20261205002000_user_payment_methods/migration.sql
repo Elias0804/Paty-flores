@@ -1,0 +1,2 @@
+ALTER TABLE "users"
+ADD COLUMN "paymentMethods" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];

@@ -16,6 +16,7 @@ const orderSchema = z.object({
   addressNumber: z.string().min(1),
   neighborhood: z.string().min(2),
   city: z.string().min(2),
+  state: z.string().length(2).default("RJ"),
   postalCode: z.string().min(5),
   deliveryDate: z.string().optional(),
   paymentMethod: z.enum(["PIX", "CARD", "BOLETO"]),
@@ -44,15 +45,16 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res, next) => {
     });
 
     const subtotal = lineItems.reduce((sum, item) => sum + Number(item.product.price) * item.quantity, 0);
-    const shipping = await calculateShipping(formatAddress({
+    const shippingAddress = {
       street: savedAddress?.street ?? data.address,
       number: savedAddress?.number ?? data.addressNumber,
       complement: savedAddress?.complement,
       neighborhood: savedAddress?.neighborhood ?? data.neighborhood,
       city: savedAddress?.city ?? data.city,
-      state: savedAddress?.state ?? "RJ",
+      state: savedAddress?.state ?? data.state,
       postalCode: savedAddress?.postalCode ?? data.postalCode,
-    }));
+    };
+    const shipping = await calculateShipping(formatAddress(shippingAddress), shippingAddress.neighborhood);
     const deliveryFee = shipping.fee;
     const order = await prisma.$transaction(async (transaction: any) => {
       for (const item of lineItems) {

@@ -3,6 +3,7 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { signToken } from "../lib/jwt.js";
+import { requireAuth, type AuthenticatedRequest } from "../middlewares/auth.middleware.js";
 
 const router = Router();
 
@@ -98,23 +99,16 @@ router.post("/login", async (req, res, next) => {
   }
 });
 
-router.get("/me", async (req, res) => {
-  const authHeader = req.headers.authorization;
-
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    return res.status(401).json({ message: "Token ausente." });
-  }
-
+router.get("/me", requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
-    const token = authHeader.replace("Bearer ", "");
-    const payload = await import("../lib/jwt.js").then(({ verifyToken }) => verifyToken(token));
     const user = await prisma.user.findUnique({
-      where: { id: payload.sub },
+      where: { id: req.user!.id },
       select: {
         id: true,
         name: true,
         email: true,
         role: true,
+        paymentMethods: true,
       },
     });
 
@@ -123,8 +117,47 @@ router.get("/me", async (req, res) => {
     }
 
     return res.json({ user });
-  } catch {
-    return res.status(401).json({ message: "Token inválido." });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+const profileSchema = z.object({
+  name: z.string().trim().min(2),
+  email: z.email().trim().toLowerCase(),
+  paymentMethods: z.array(z.enum(["PIX", "CARD", "BOLETO"])).max(3).optional(),
+});
+
+router.put("/me", requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const data = profileSchema.parse(req.body);
+    const existingUser = await prisma.user.findFirst({
+      where: { email: data.email, NOT: { id: req.user!.id } },
+      select: { id: true },
+    });
+    if (existingUser) {
+      return res.status(409).json({ message: "Este e-mail já está sendo usado por outra conta." });
+    }
+
+    const user = await prisma.user.update({
+      where: { id: req.user!.id },
+      data: {
+        name: data.name,
+        email: data.email,
+        ...(data.paymentMethods ? { paymentMethods: data.paymentMethods } : {}),
+      },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        paymentMethods: true,
+      },
+    });
+
+    return res.json({ user });
+  } catch (error) {
+    return next(error);
   }
 });
 

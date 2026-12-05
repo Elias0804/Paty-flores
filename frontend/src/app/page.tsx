@@ -1,67 +1,17 @@
+"use client";
+
 import Link from "next/link";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { addToCart, API_URL, cartCount, cartSubtotal, getCart, price, type CartItem, type Product } from "../lib/store";
 
-const categories = [
-  {
-    name: "Plantas",
-    description: "Escolhas verdes para alegrar quartos, varandas e ambientes.",
-    accent: "from-[#dff3d4] via-[#edf8e6] to-[#f5f8ef]",
-  },
-  {
-    name: "Vasos",
-    description: "Peças com personalidade para combinar com cada espaço.",
-    accent: "from-[#fce6b2] via-[#fff2d0] to-[#fefcf5]",
-  },
-  {
-    name: "Arranjos",
-    description: "Composições florais ideais para presentear e decorar.",
-    accent: "from-[#f7d9d0] via-[#fff0ef] to-[#fffaf8]",
-  },
-  {
-    name: "Buquês",
-    description: "Flores frescas e encantadoras para momentos especiais.",
-    accent: "from-[#f5e7bc] via-[#fff7da] to-[#fffdf8]",
-  },
-  {
-    name: "Presentes",
-    description: "Detalhes que transformam qualquer gesto em uma lembrança especial.",
-    accent: "from-[#d8f0df] via-[#edfdf4] to-[#f9fff9]",
-  },
-  {
-    name: "Personalizados",
-    description: "Criações feitas sob medida para cada ocasião e estilo.",
-    accent: "from-[#f3d9e7] via-[#fff3f8] to-[#fffafc]",
-  },
-];
-
-const products = [
-  {
-    name: "Buquê de Rosas",
-    category: "Arranjo",
-    price: "R$ 89,90",
-    tag: "Mais vendido",
-    accent: "from-[#fce5c8] via-[#f9d9d1] to-[#fff7f4]",
-  },
-  {
-    name: "Jardim de Mesa",
-    category: "Plantas",
-    price: "R$ 129,90",
-    tag: "Novo",
-    accent: "from-[#d9f0d3] via-[#ebf8e8] to-[#fdfefb]",
-  },
-  {
-    name: "Vaso Cerâmico",
-    category: "Vasos",
-    price: "R$ 74,50",
-    tag: "Popular",
-    accent: "from-[#f7dfae] via-[#fff0d7] to-[#fffdf7]",
-  },
-  {
-    name: "Kit Presente",
-    category: "Presentes",
-    price: "R$ 159,90",
-    tag: "Premium",
-    accent: "from-[#f6dfe8] via-[#fff0f7] to-[#fffafc]",
-  },
+const categoryAccents = [
+  "from-[#dff3d4] via-[#edf8e6] to-[#f5f8ef]",
+  "from-[#fce6b2] via-[#fff2d0] to-[#fefcf5]",
+  "from-[#f7d9d0] via-[#fff0ef] to-[#fffaf8]",
+  "from-[#f5e7bc] via-[#fff7da] to-[#fffdf8]",
+  "from-[#d8f0df] via-[#edfdf4] to-[#f9fff9]",
+  "from-[#f3d9e7] via-[#fff3f8] to-[#fffafc]",
 ];
 
 const careTips = [
@@ -70,15 +20,70 @@ const careTips = [
   "Mantenha as flores em local fresco e longe de calor direto.",
 ];
 
-const flowerDecor = Array.from({ length: 8 }, (_, index) => ({
-  id: index,
-  left: `${(index * 13) % 100}%`,
-  top: `${(index * 19) % 80}%`,
-  scale: 0.8 + (index % 3) * 0.25,
-  delay: `${index * 0.2}s`,
-}));
-
 export default function Home() {
+  const router = useRouter();
+  const [user, setUser] = useState<{ name: string; role: string } | null>(null);
+  const [categories, setCategories] = useState<string[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [cartItems, setCartItems] = useState<CartItem[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState("");
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    const updateUser = () => {
+      try {
+        const storedUser = JSON.parse(localStorage.getItem("paty_user") ?? "null") as { name?: string; role?: string } | null;
+        setUser(storedUser?.name && storedUser.role ? { name: storedUser.name, role: storedUser.role } : null);
+      } catch {
+        setUser(null);
+      }
+    };
+    const updateCart = () => setCartItems(getCart());
+    const loadCatalog = async () => {
+      try {
+        const [productsResponse, categoriesResponse] = await Promise.all([
+          fetch(`${API_URL}/api/products`),
+          fetch(`${API_URL}/api/categories`),
+        ]);
+        if (!productsResponse.ok || !categoriesResponse.ok) {
+          throw new Error("Não foi possível carregar o catálogo. Tente novamente.");
+        }
+        const [productData, categoryData] = await Promise.all([
+          productsResponse.json() as Promise<Product[]>,
+          categoriesResponse.json() as Promise<Array<string | { name: string }>>,
+        ]);
+        setProducts(productData);
+        setCategories(categoryData.map((category) => typeof category === "string" ? category : category.name));
+      } catch (error) {
+        setCatalogError(error instanceof Error ? error.message : "Não foi possível carregar o catálogo.");
+      } finally {
+        setCatalogLoading(false);
+      }
+    };
+    updateUser();
+    updateCart();
+    void loadCatalog();
+    window.addEventListener("auth-updated", updateUser);
+    window.addEventListener("storage", updateUser);
+    window.addEventListener("cart-updated", updateCart);
+    return () => {
+      window.removeEventListener("auth-updated", updateUser);
+      window.removeEventListener("storage", updateUser);
+      window.removeEventListener("cart-updated", updateCart);
+    };
+  }, []);
+
+  function addProductToCart(product: Product) {
+    if (!user || user.role !== "CUSTOMER") {
+      router.push("/login");
+      return;
+    }
+    if (product.stock < 1) return;
+    addToCart(product);
+    setMessage(`${product.name} foi adicionado ao carrinho.`);
+  }
+
   return (
     <div className="min-h-screen bg-[#f7f4f0] text-[#2d1d1e]">
       <div className="botanical-bg" aria-hidden="true" />
@@ -118,13 +123,14 @@ export default function Home() {
             </nav>
 
             <div className="flex items-center gap-2 sm:gap-3">
-              <Link href="/login" className="hidden rounded-full border border-[#e5d9b1] bg-white px-4 py-2 text-sm font-semibold text-[#2d1d1e] md:inline-flex">
-                Entrar
+              <Link href={user ? "/conta" : "/login"} className="hidden rounded-full border border-[#e5d9b1] bg-white px-4 py-2 text-sm font-semibold text-[#2d1d1e] md:inline-flex">
+                {user ? `Olá, ${user.name.split(" ")[0]}` : "Entrar"}
               </Link>
+              {user?.role === "ADMIN" && <Link href="/admin" className="hidden rounded-full bg-[#f3d77d] px-4 py-2 text-sm font-semibold text-[#2d1d1e] md:inline-flex">Gerenciar loja</Link>}
               <Link href="/carrinho" className="inline-flex items-center gap-2 rounded-full bg-[#2d1d1e] px-4 py-2 text-sm font-semibold text-[#fffaf5] transition hover:bg-[#4b2a2d]">
                 Carrinho
                 <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#f3d77d] text-xs font-bold text-[#2d1d1e]">
-                  0
+                  {cartCount(cartItems)}
                 </span>
               </Link>
             </div>
@@ -152,24 +158,30 @@ export default function Home() {
 
             <div className="mt-8 flex flex-col gap-4 sm:flex-row">
               <Link
-                href="/produtos"
+                href="#ofertas"
                 className="rounded-full bg-[#e0b63b] px-6 py-3 text-center text-sm font-semibold text-[#1a0f10] shadow-[0_12px_24px_rgba(224,182,59,0.28)] transition hover:bg-[#d2a225]"
               >
-                Comprar agora
+                {user?.role === "ADMIN" ? "Ver loja como cliente" : "Comprar agora"}
               </Link>
-              <Link
-                href="/checkout"
-                className="rounded-full border border-[#d9c074] bg-white px-6 py-3 text-center text-sm font-semibold text-[#2d1d1e] transition hover:border-[#8b6f20] hover:text-[#8b6f20]"
-              >
-                Ver pagamentos
-              </Link>
+              {user?.role === "ADMIN" ? (
+                <Link href="/admin" className="rounded-full border border-[#d9c074] bg-white px-6 py-3 text-center text-sm font-semibold text-[#2d1d1e] transition hover:border-[#8b6f20] hover:text-[#8b6f20]">
+                  Alterar preços ou incluir mercadorias
+                </Link>
+              ) : (
+                <Link href="/conta" className="rounded-full border border-[#d9c074] bg-white px-6 py-3 text-center text-sm font-semibold text-[#2d1d1e] transition hover:border-[#8b6f20] hover:text-[#8b6f20]">
+                  Minha conta e perfil
+                </Link>
+              )}
             </div>
+
+            {message && <p role="status" className="mt-4 rounded-xl bg-[#e7f4e3] px-4 py-3 text-sm font-semibold text-[#355b31]">{message}</p>}
+            {catalogError && <p role="alert" className="mt-4 rounded-xl bg-[#f9e1dc] px-4 py-3 text-sm font-semibold text-[#8b3830]">{catalogError}</p>}
 
             <div className="mt-8 flex flex-wrap gap-3">
               {[
                 "Entrega em até 48h",
                 "Pagamento por cartão",
-                "Cliente cadastrado",
+                user ? "Conta conectada" : "Área do cliente",
                 "Frete por região",
               ].map((item) => (
                 <span
@@ -193,7 +205,7 @@ export default function Home() {
 
         <section className="mb-14 grid gap-4 md:grid-cols-3">
           {[
-            { label: "Frete grátis", value: "acima de R$ 149" },
+            { label: "Taxa de entrega", value: "calculada por bairro no checkout" },
             { label: "Pagamento seguro", value: "cartão, pix e boleto" },
             { label: "Atendimento", value: "suporte ao cliente" },
           ].map((item) => (
@@ -214,65 +226,92 @@ export default function Home() {
                 Escolha o que combina com você
               </h2>
             </div>
-            <Link href="/produtos" className="hidden text-sm font-semibold text-[#8b6f20] md:inline-flex">
+            <Link href="#ofertas" className="hidden text-sm font-semibold text-[#8b6f20] md:inline-flex">
               Ver todas →
             </Link>
           </div>
 
-          <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-            {categories.map((category) => (
-              <Link key={category.name} href={`/produtos?categoria=${encodeURIComponent(category.name)}`} className="rounded-[1.8rem] border border-[#ecdca6] bg-white p-5 shadow-[0_18px_40px_rgba(122,101,44,0.06)] transition hover:-translate-y-1">
-                <div className={`h-36 rounded-[1.3rem] bg-gradient-to-br ${category.accent}`} />
-                <div className="mt-5">
-                  <h3 className="text-xl font-semibold text-[#201617]">{category.name}</h3>
-                  <p className="mt-3 text-base leading-7 text-[#5f4a49]">
-                    {category.description}
-                  </p>
-                </div>
-              </Link>
-            ))}
-          </div>
+          {catalogLoading ? (
+            <p className="rounded-2xl bg-white p-5 text-sm text-[#6a5555]">Carregando categorias...</p>
+          ) : categories.length === 0 ? (
+            <p className="rounded-2xl bg-white p-5 text-sm text-[#6a5555]">As categorias aparecerão aqui assim que forem cadastradas.</p>
+          ) : (
+            <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+              {categories.map((category, index) => {
+                const categoryProducts = products.filter((product) => product.category === category);
+                return (
+                  <Link key={category} href={`/produtos?categoria=${encodeURIComponent(category)}`} className="rounded-[1.8rem] border border-[#ecdca6] bg-white p-5 shadow-[0_18px_40px_rgba(122,101,44,0.06)] transition hover:-translate-y-1">
+                    <div className={`h-36 rounded-[1.3rem] bg-gradient-to-br ${categoryAccents[index % categoryAccents.length]}`} />
+                    <div className="mt-5">
+                      <h3 className="text-xl font-semibold text-[#201617]">{category}</h3>
+                      <p className="mt-3 text-base leading-7 text-[#5f4a49]">
+                        {categoryProducts.length} {categoryProducts.length === 1 ? "produto disponível" : "produtos disponíveis"}
+                      </p>
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+          )}
         </section>
 
         <section id="ofertas" className="mb-14">
           <div className="mb-7 flex items-end justify-between gap-4">
             <div>
               <p className="text-sm font-bold uppercase tracking-[0.2em] text-[#8d6b24]">
-                Destaques
+                Catálogo atualizado
               </p>
               <h2 className="mt-2 text-3xl font-semibold tracking-[-0.05em] text-[#201617]">
-                Mais vendidos da semana
+                Produtos da loja
               </h2>
             </div>
-            <Link href="/produtos" className="hidden text-sm font-semibold text-[#8b6f20] md:inline-flex">
-              Ver coleção completa →
-            </Link>
+            {user?.role === "ADMIN" ? (
+              <Link href="/admin" className="hidden text-sm font-semibold text-[#8b6f20] md:inline-flex">Gerenciar catálogo →</Link>
+            ) : (
+              <Link href="/produtos" className="hidden text-sm font-semibold text-[#8b6f20] md:inline-flex">Ver coleção completa →</Link>
+            )}
           </div>
 
-          <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-4">
-            {products.map((product) => (
-              <article key={product.name} className="overflow-hidden rounded-[1.8rem] border border-[#eadcb1] bg-white shadow-[0_18px_36px_rgba(78,63,36,0.06)]">
-                <div className={`h-52 bg-gradient-to-br ${product.accent}`} />
-                <div className="p-5">
-                  <div className="mb-3 flex items-center justify-between gap-3">
-                    <span className="rounded-full bg-[#f5e7aa] px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.16em] text-[#785f16]">
-                      {product.tag}
-                    </span>
-                    <span className="text-lg font-bold text-[#2d1d1e]">{product.price}</span>
-                  </div>
-                  <h3 className="text-lg font-semibold text-[#201617]">{product.name}</h3>
-                  <p className="mt-1 text-xs uppercase tracking-[0.18em] text-[#8a6a2d]">{product.category}</p>
-                  <p className="mt-2 text-sm leading-6 text-[#5f4a49]">
-                    Produto cuidadosamente selecionado para decorar e surpreender.
-                  </p>
-
-                  <Link href="/produtos" className="mt-5 inline-flex w-full items-center justify-center rounded-full bg-[#2d1d1e] px-4 py-3 text-sm font-semibold text-[#fffaf5] transition hover:bg-[#4b2a2d]">
-                    Adicionar ao carrinho
+          {catalogLoading ? (
+            <p className="rounded-2xl bg-white p-5 text-sm text-[#6a5555]">Carregando produtos...</p>
+          ) : products.length === 0 ? (
+            <p className="rounded-2xl bg-white p-5 text-sm text-[#6a5555]">Ainda não há produtos cadastrados na loja.</p>
+          ) : (
+            <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
+              {products.map((product, index) => (
+                <article key={product.id} className="overflow-hidden rounded-[1.8rem] border border-[#eadcb1] bg-white shadow-[0_18px_36px_rgba(78,63,36,0.06)]">
+                  <Link href={`/produtos/${product.id}`} className={`flex h-52 items-center justify-center bg-gradient-to-br ${categoryAccents[index % categoryAccents.length]} p-6`}>
+                    <img src={product.imageUrl || "/logo-paty-flores.svg"} alt={product.name} className="max-h-full max-w-full object-contain" />
                   </Link>
-                </div>
-              </article>
-            ))}
-          </div>
+                  <div className="p-5">
+                    <div className="mb-3 flex items-center justify-between gap-3">
+                      <span className="rounded-full bg-[#f5e7aa] px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.16em] text-[#785f16]">
+                        {product.stock > 0 ? `${product.stock} em estoque` : "Indisponível"}
+                      </span>
+                      <span className="text-lg font-bold text-[#2d1d1e]">{price(product.price)}</span>
+                    </div>
+                    <h3 className="text-lg font-semibold text-[#201617]">{product.name}</h3>
+                    <p className="mt-1 text-xs uppercase tracking-[0.18em] text-[#8a6a2d]">{product.category}</p>
+                    <p className="mt-2 line-clamp-2 min-h-12 text-sm leading-6 text-[#5f4a49]">{product.description}</p>
+                    {user?.role === "ADMIN" ? (
+                      <Link href="/admin" className="mt-5 inline-flex w-full items-center justify-center rounded-full bg-[#f3d77d] px-4 py-3 text-sm font-semibold text-[#2d1d1e] transition hover:bg-[#e2ba4f]">
+                        Editar preço ou estoque
+                      </Link>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={product.stock < 1}
+                        onClick={() => addProductToCart(product)}
+                        className="mt-5 inline-flex w-full items-center justify-center rounded-full bg-[#2d1d1e] px-4 py-3 text-sm font-semibold text-[#fffaf5] transition hover:bg-[#4b2a2d] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {product.stock < 1 ? "Indisponível" : user ? "Adicionar ao carrinho" : "Entrar para comprar"}
+                      </button>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
         </section>
 
         <section id="cuidar" className="mb-14 rounded-[2rem] border border-[#eadcb1] bg-[#fffdf8] p-6 shadow-[0_18px_36px_rgba(87,63,30,0.06)] md:p-8">
@@ -304,44 +343,43 @@ export default function Home() {
             <div className="mb-6 flex items-center justify-between gap-4">
               <div>
                 <p className="text-sm font-bold uppercase tracking-[0.2em] text-[#8d6b24]">
-                  Login do cliente
+                  {user?.role === "ADMIN" ? "Área administrativa" : "Área do cliente"}
                 </p>
                 <h2 className="mt-2 text-3xl font-semibold tracking-[-0.04em] text-[#201617]">
-                  Acesse sua conta
+                  {user ? `Olá, ${user.name.split(" ")[0]}` : "Sua conta Paty Flores"}
                 </h2>
               </div>
               <span className="rounded-full bg-[#f4e6a5] px-3 py-1 text-xs font-bold uppercase tracking-[0.18em] text-[#6c5518]">
-                Cliente
+                {user?.role === "ADMIN" ? "Admin" : user ? "Cliente" : "Visitante"}
               </span>
             </div>
-
-            <div className="grid gap-4 md:grid-cols-2">
-              <label className="text-sm font-medium text-[#4c3b3d]">
-                E-mail
-                <input
-                  type="email"
-                  defaultValue="cliente@patyflores.com"
-                  className="mt-2 w-full rounded-2xl border border-[#eadbb1] bg-white px-4 py-3 text-[#2d1d1e] outline-none"
-                />
-              </label>
-
-              <label className="text-sm font-medium text-[#4c3b3d]">
-                Senha
-                <input
-                  type="password"
-                  defaultValue="********"
-                  className="mt-2 w-full rounded-2xl border border-[#eadbb1] bg-white px-4 py-3 text-[#2d1d1e] outline-none"
-                />
-              </label>
-            </div>
+            <p className="text-sm leading-6 text-[#5f4a49]">
+              {user?.role === "ADMIN"
+                ? "Gerencie preços, categorias, estoque e novos produtos para manter a vitrine atualizada."
+                : user
+                  ? "Edite seu perfil, salve endereços de entrega, escolha pagamentos e acompanhe seus pedidos."
+                  : "Entre para acompanhar seus pedidos e salvar seus dados; você escolhe o que deseja comprar."}
+            </p>
 
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-              <Link href="/login" className="rounded-full bg-[#e0b63b] px-5 py-3 text-sm font-semibold text-[#1a0f10] transition hover:bg-[#d2a225]">
-                Entrar na conta
-              </Link>
-              <Link href="/cadastro" className="rounded-full border border-[#d9c074] bg-white px-5 py-3 text-sm font-semibold text-[#2d1d1e] transition hover:border-[#8b6f20] hover:text-[#8b6f20]">
-                Criar conta
-              </Link>
+              {user?.role === "ADMIN" ? (
+                <Link href="/admin" className="rounded-full bg-[#2d1d1e] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#4b2a2d]">
+                  Gerenciar loja
+                </Link>
+              ) : user ? (
+                <Link href="/conta" className="rounded-full bg-[#2d1d1e] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#4b2a2d]">
+                  Minha conta e perfil
+                </Link>
+              ) : (
+                <>
+                  <Link href="/login" className="rounded-full bg-[#e0b63b] px-5 py-3 text-sm font-semibold text-[#1a0f10] transition hover:bg-[#d2a225]">
+                    Entrar na conta
+                  </Link>
+                  <Link href="/cadastro" className="rounded-full border border-[#d9c074] bg-white px-5 py-3 text-sm font-semibold text-[#2d1d1e] transition hover:border-[#8b6f20] hover:text-[#8b6f20]">
+                    Criar conta
+                  </Link>
+                </>
+              )}
             </div>
           </div>
 
@@ -354,46 +392,36 @@ export default function Home() {
                 <h3 className="mt-2 text-2xl font-semibold">Resumo do pedido</h3>
               </div>
               <span className="rounded-full bg-[#f3d77d] px-3 py-1 text-xs font-bold text-[#2d1d1e]">
-                2 itens
+                {cartCount(cartItems)} {cartCount(cartItems) === 1 ? "item" : "itens"}
               </span>
             </div>
 
-            <div className="space-y-4">
-              {[
-                { name: "Buquê de Rosas", qty: 1, price: "R$ 89,90" },
-                { name: "Vaso Cerâmico", qty: 1, price: "R$ 74,50" },
-              ].map((item) => (
-                <div key={item.name} className="flex items-center justify-between rounded-2xl border border-[#4d3639] bg-[#382427] p-3">
+            {cartItems.length === 0 ? (
+              <p className="rounded-2xl border border-[#4d3639] bg-[#382427] p-4 text-sm text-[#eadfdb]">Seu carrinho está vazio. Explore as categorias para encontrar algo especial.</p>
+            ) : (
+              <div className="space-y-4">
+                {cartItems.map((item) => (
+                  <div key={item.id} className="flex items-center justify-between rounded-2xl border border-[#4d3639] bg-[#382427] p-3">
                   <div>
                     <p className="font-medium text-[#f7f0ed]">{item.name}</p>
-                    <p className="text-sm text-[#d9bfb9]">Qtd: {item.qty}</p>
+                    <p className="text-sm text-[#d9bfb9]">Qtd: {item.quantity}</p>
                   </div>
-                  <p className="font-semibold text-[#f7f0ed]">{item.price}</p>
-                </div>
-              ))}
-            </div>
+                    <p className="font-semibold text-[#f7f0ed]">{price(Number(item.price) * item.quantity)}</p>
+                  </div>
+                ))}
+              </div>
+            )}
 
-            <div className="mt-6 space-y-3 border-t border-[#4d3639] pt-4 text-sm text-[#f2e8e5]">
+            {cartItems.length > 0 && <div className="mt-6 space-y-3 border-t border-[#4d3639] pt-4 text-sm text-[#f2e8e5]">
               <div className="flex justify-between">
                 <span>Subtotal</span>
-                <span>R$ 164,40</span>
+                <span>{price(cartSubtotal(cartItems))}</span>
               </div>
               <div className="flex justify-between">
                 <span>Taxa de entrega</span>
-                <span>R$ 18,90</span>
+                <span>Calculada pelo bairro no checkout</span>
               </div>
-              <div className="flex justify-between">
-                <span>Desconto</span>
-                <span>-R$ 0,00</span>
-              </div>
-            </div>
-
-            <div className="mt-5 rounded-2xl bg-[#f6ecbe] p-4 text-[#2d1d1e]">
-              <div className="flex items-center justify-between text-lg font-semibold">
-                <span>Total</span>
-                <span>R$ 183,30</span>
-              </div>
-            </div>
+            </div>}
 
             <div className="mt-6">
               <p className="mb-3 text-sm font-semibold uppercase tracking-[0.18em] text-[#e5d36d]">
@@ -408,8 +436,8 @@ export default function Home() {
               </div>
             </div>
 
-            <Link href="/checkout" className="mt-6 block w-full rounded-full bg-[#f3d77d] px-5 py-3 text-center text-sm font-bold text-[#2d1d1e] transition hover:bg-[#e2ba4f]">
-              Finalizar compra
+            <Link href={cartItems.length > 0 ? "/checkout" : "#colecoes"} className="mt-6 block w-full rounded-full bg-[#f3d77d] px-5 py-3 text-center text-sm font-bold text-[#2d1d1e] transition hover:bg-[#e2ba4f]">
+              {cartItems.length > 0 ? "Finalizar compra" : "Ver categorias"}
             </Link>
           </aside>
         </section>

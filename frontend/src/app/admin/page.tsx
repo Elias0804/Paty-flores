@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, startTransition, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 type Product = {
@@ -38,6 +39,17 @@ type AdminCustomer = {
   _count: { orders: number };
 };
 
+type Category = {
+  id: string;
+  name: string;
+};
+
+type DeliveryRate = {
+  id: string;
+  neighborhood: string;
+  fee: number | string;
+};
+
 const EMPTY_PRODUCT: Product = {
   name: "",
   description: "",
@@ -55,11 +67,16 @@ export default function AdminPage() {
   const [token, setToken] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [products, setProducts] = useState<Product[]>([]);
-  const [categories, setCategories] = useState<string[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [deliveryRates, setDeliveryRates] = useState<DeliveryRate[]>([]);
+  const [categoryName, setCategoryName] = useState("");
+  const [categorySearch, setCategorySearch] = useState("");
+  const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
+  const [deliveryRateForm, setDeliveryRateForm] = useState({ neighborhood: "", fee: "" });
+  const [editingDeliveryRateId, setEditingDeliveryRateId] = useState<string | null>(null);
   const [orders, setOrders] = useState<AdminOrder[]>([]);
   const [customers, setCustomers] = useState<AdminCustomer[]>([]);
   const [form, setForm] = useState<Product>(EMPTY_PRODUCT);
-  const [creatingCategory, setCreatingCategory] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [loginData, setLoginData] = useState({ email: "admin@patyflores.com", password: "admin123" });
   const [registerData, setRegisterData] = useState({ name: "", email: "", password: "" });
@@ -150,9 +167,27 @@ export default function AdminPage() {
   async function fetchCategories() {
     try {
       const response = await fetch(`${API_URL}/api/categories`);
-      if (response.ok) setCategories(await response.json());
+      if (response.ok) {
+        const data = await response.json();
+        setCategories(data.map((item: Category | string) =>
+          typeof item === "string" ? { id: `category-${item}`, name: item } : item
+        ));
+      }
     } catch {
       setCategories([]);
+    }
+  }
+
+  async function fetchDeliveryRates(currentToken: string) {
+    try {
+      const response = await fetch(`${API_URL}/api/shipping/rates`, {
+        headers: { Authorization: `Bearer ${currentToken}` },
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Não foi possível carregar as taxas por bairro.");
+      setDeliveryRates(result);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Não foi possível carregar as taxas por bairro.");
     }
   }
 
@@ -180,6 +215,7 @@ export default function AdminPage() {
     startTransition(() => {
       fetchProducts(token);
       fetchCategories();
+      fetchDeliveryRates(token);
       if (session.role === "ADMIN") {
         fetchOrders(token);
         fetchCustomers(token);
@@ -262,6 +298,10 @@ export default function AdminPage() {
   async function handleSubmitProduct(event: FormEvent) {
     event.preventDefault();
     if (!token) return;
+    if (!form.category.trim()) {
+      setStatus("Selecione ou crie uma categoria.");
+      return;
+    }
 
     const payload = {
       ...form,
@@ -297,9 +337,156 @@ export default function AdminPage() {
         }
         return [result, ...current];
       });
-      if (!categories.includes(result.category)) setCategories((current) => [...current, result.category].sort());
+      if (!categories.some((category) => category.name === result.category)) {
+        await fetchCategories();
+      }
+      setCategorySearch(result.category);
+      setCategoryMenuOpen(false);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Erro ao salvar produto.");
+    }
+  }
+
+  async function handleSaveDeliveryRate(event: FormEvent) {
+    event.preventDefault();
+    if (!token) return;
+
+    const neighborhood = deliveryRateForm.neighborhood.trim();
+    const fee = Number(deliveryRateForm.fee.replace(",", "."));
+    if (neighborhood.length < 2 || !Number.isFinite(fee) || fee < 0) {
+      setStatus("Informe um bairro válido e uma taxa igual ou maior que zero.");
+      return;
+    }
+
+    try {
+      const response = await fetch(
+        editingDeliveryRateId ? `${API_URL}/api/shipping/rates/${editingDeliveryRateId}` : `${API_URL}/api/shipping/rates`,
+        {
+          method: editingDeliveryRateId ? "PUT" : "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ neighborhood, fee }),
+        },
+      );
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Não foi possível salvar a taxa.");
+
+      setDeliveryRates((current) => {
+        const next = editingDeliveryRateId
+          ? current.map((rate) => rate.id === editingDeliveryRateId ? result : rate)
+          : [...current, result];
+        return next.sort((a, b) => a.neighborhood.localeCompare(b.neighborhood));
+      });
+      setDeliveryRateForm({ neighborhood: "", fee: "" });
+      setEditingDeliveryRateId(null);
+      setStatus(editingDeliveryRateId ? "Taxa de entrega atualizada." : "Taxa de entrega cadastrada.");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Não foi possível salvar a taxa.");
+    }
+  }
+
+  async function handleDeleteDeliveryRate(rate: DeliveryRate) {
+    if (!token || !window.confirm(`Excluir a taxa de entrega de ${rate.neighborhood}?`)) return;
+
+    try {
+      const response = await fetch(`${API_URL}/api/shipping/rates/${rate.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) {
+        const result = await response.json();
+        throw new Error(result.message || "Não foi possível excluir a taxa.");
+      }
+      setDeliveryRates((current) => current.filter((item) => item.id !== rate.id));
+      if (editingDeliveryRateId === rate.id) {
+        setEditingDeliveryRateId(null);
+        setDeliveryRateForm({ neighborhood: "", fee: "" });
+      }
+      setStatus(`Taxa de ${rate.neighborhood} removida.`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Não foi possível excluir a taxa.");
+    }
+  }
+
+  async function handleCreateCategory(event: FormEvent) {
+    event.preventDefault();
+    if (!token) return;
+
+    const name = categoryName.trim();
+    if (name.length < 2) {
+      setStatus("Informe um nome de categoria com pelo menos 2 caracteres.");
+      return;
+    }
+
+    try {
+      const response = await fetch(`${API_URL}/api/categories`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ name }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Erro ao criar categoria.");
+
+      setCategories((current) => [...current, result].sort((a, b) => a.name.localeCompare(b.name)));
+      setCategoryName("");
+      setStatus(`Categoria "${name}" criada.`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Erro ao criar categoria.");
+    }
+  }
+
+  async function handleRenameCategory(category: Category) {
+    if (!token) return;
+    const name = window.prompt("Novo nome da categoria", category.name)?.trim();
+    if (!name || name === category.name) return;
+
+    try {
+      const response = await fetch(`${API_URL}/api/categories/${category.id}`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ name }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Erro ao renomear categoria.");
+
+      setCategories((current) => current.map((item) => item.id === category.id ? result : item).sort((a, b) => a.name.localeCompare(b.name)));
+      setProducts((current) => current.map((product) => product.category === category.name ? { ...product, category: name } : product));
+      if (form.category === category.name) {
+        setForm((current) => ({ ...current, category: name }));
+        setCategorySearch(name);
+      }
+      setStatus(`Categoria renomeada para "${name}".`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Erro ao renomear categoria.");
+    }
+  }
+
+  async function handleDeleteCategory(category: Category) {
+    if (!token) return;
+    if (!window.confirm(`Excluir a categoria "${category.name}"?`)) return;
+
+    try {
+      const response = await fetch(`${API_URL}/api/categories/${category.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) {
+        const result = await response.json();
+        throw new Error(result.message || "Erro ao excluir categoria.");
+      }
+
+      setCategories((current) => current.filter((item) => item.id !== category.id));
+      setStatus(`Categoria "${category.name}" excluída.`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Erro ao excluir categoria.");
     }
   }
 
@@ -334,8 +521,9 @@ export default function AdminPage() {
 
   function handleEdit(product: Product) {
     setEditingId(product.id ?? null);
-    setCreatingCategory(false);
     setForm(product);
+    setCategorySearch(product.category);
+    setCategoryMenuOpen(false);
   }
 
   async function handleDelete(id?: string) {
@@ -363,7 +551,9 @@ export default function AdminPage() {
     localStorage.removeItem("paty_user");
     setToken(null);
     setSession(null);
+    window.dispatchEvent(new Event("auth-updated"));
     setStatus("Sessão encerrada.");
+    router.push("/");
   }
 
   const orderGroups = [
@@ -389,6 +579,9 @@ export default function AdminPage() {
 
             {session ? (
               <div className="flex items-center gap-3">
+                <Link href="/" className="rounded-full border border-[#d9c074] bg-white px-4 py-2 text-sm font-semibold text-[#2d1d1e]">
+                  Voltar à loja
+                </Link>
                 <div className="rounded-full bg-[#f5e7aa] px-3 py-2 text-sm font-semibold text-[#4d3411]">
                   {session.role}
                 </div>
@@ -602,6 +795,143 @@ export default function AdminPage() {
               </div>
             </div>
           </section>
+          <section className="rounded-[28px] border border-[#ebd8a2] bg-white p-6 shadow-sm">
+            <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
+              <div>
+                <p className="text-sm font-bold uppercase tracking-[0.22em] text-[#8d6f1d]">Organização</p>
+                <h2 className="mt-2 text-2xl font-semibold">Gerenciar categorias</h2>
+                <p className="mt-2 text-sm text-[#806b6b]">Crie, renomeie ou exclua categorias sem precisar editar os produtos.</p>
+              </div>
+              <form onSubmit={handleCreateCategory} className="flex w-full gap-2 lg:max-w-md">
+                <input
+                  value={categoryName}
+                  onChange={(event) => setCategoryName(event.target.value)}
+                  placeholder="Nome da categoria"
+                  className="min-w-0 flex-1 rounded-full border border-[#eadbb1] bg-[#fffdf8] px-4 py-3 text-sm outline-none"
+                />
+                <button type="submit" className="shrink-0 rounded-full bg-[#2d1d1e] px-4 py-3 text-sm font-semibold text-white">
+                  Criar
+                </button>
+              </form>
+            </div>
+            <div className="mt-5 flex flex-wrap gap-2">
+              {categories.length === 0 ? (
+                <p className="rounded-2xl bg-[#fffdf8] px-4 py-3 text-sm text-[#806b6b]">Nenhuma categoria criada.</p>
+              ) : categories.map((category) => (
+                <div key={category.id} className="flex items-center gap-1 rounded-full border border-[#eadbb1] bg-[#fffdf8] pl-4 pr-1 py-1">
+                  <span className="text-sm font-semibold">{category.name}</span>
+                  {category.id.startsWith("existing-") ? null : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleRenameCategory(category)}
+                        className="rounded-full px-2 py-1 text-xs font-semibold text-[#8d6f1d]"
+                      >
+                        Renomear
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCategory(category)}
+                        className="rounded-full px-2 py-1 text-xs font-semibold text-[#b13d3d]"
+                      >
+                        Excluir
+                      </button>
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+          <section className="rounded-[28px] border border-[#ebd8a2] bg-white p-6 shadow-sm">
+            <div className="grid gap-6 lg:grid-cols-[0.8fr_1.2fr]">
+              <div>
+                <p className="text-sm font-bold uppercase tracking-[0.22em] text-[#8d6f1d]">Entrega</p>
+                <h2 className="mt-2 text-2xl font-semibold">Taxas por bairro</h2>
+                <p className="mt-2 text-sm leading-6 text-[#806b6b]">
+                  Cadastre o valor cobrado para cada bairro. A taxa cadastrada será usada no endereço e no pedido, mesmo com diferenças de acentuação ou maiúsculas.
+                </p>
+                <form onSubmit={handleSaveDeliveryRate} className="mt-5 space-y-3">
+                  <label className="block text-sm font-semibold text-[#4c3b3d]">
+                    Bairro
+                    <input
+                      required
+                      minLength={2}
+                      value={deliveryRateForm.neighborhood}
+                      onChange={(event) => setDeliveryRateForm((current) => ({ ...current, neighborhood: event.target.value }))}
+                      placeholder="Ex.: Tijuca"
+                      className="mt-2 w-full rounded-2xl border border-[#eadbb1] bg-[#fffdf8] px-4 py-3 outline-none"
+                    />
+                  </label>
+                  <label className="block text-sm font-semibold text-[#4c3b3d]">
+                    Taxa de entrega (R$)
+                    <input
+                      required
+                      min="0"
+                      step="0.01"
+                      type="number"
+                      value={deliveryRateForm.fee}
+                      onChange={(event) => setDeliveryRateForm((current) => ({ ...current, fee: event.target.value }))}
+                      placeholder="0,00"
+                      className="mt-2 w-full rounded-2xl border border-[#eadbb1] bg-[#fffdf8] px-4 py-3 outline-none"
+                    />
+                  </label>
+                  <div className="flex gap-2">
+                    <button type="submit" className="rounded-full bg-[#2d1d1e] px-5 py-3 text-sm font-semibold text-white">
+                      {editingDeliveryRateId ? "Salvar alteração" : "Cadastrar taxa"}
+                    </button>
+                    {editingDeliveryRateId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingDeliveryRateId(null);
+                          setDeliveryRateForm({ neighborhood: "", fee: "" });
+                        }}
+                        className="rounded-full border border-[#d9c074] px-4 py-3 text-sm font-semibold"
+                      >
+                        Cancelar
+                      </button>
+                    )}
+                  </div>
+                </form>
+              </div>
+              <div>
+                <h3 className="text-lg font-semibold">Taxas cadastradas</h3>
+                <div className="mt-4 space-y-2">
+                  {deliveryRates.length === 0 ? (
+                    <p className="rounded-2xl bg-[#fffdf8] p-4 text-sm text-[#806b6b]">
+                      Nenhuma taxa definida. Bairros sem taxa continuarão usando o cálculo atual por distância.
+                    </p>
+                  ) : deliveryRates.map((rate) => (
+                    <div key={rate.id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#eadbb1] bg-[#fffdf8] p-4">
+                      <div>
+                        <p className="font-semibold">{rate.neighborhood}</p>
+                        <p className="text-sm text-[#806b6b]">R$ {Number(rate.fee).toFixed(2).replace(".", ",")}</p>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingDeliveryRateId(rate.id);
+                            setDeliveryRateForm({ neighborhood: rate.neighborhood, fee: String(rate.fee) });
+                          }}
+                          className="rounded-full border border-[#d9c074] px-3 py-2 text-xs font-semibold"
+                        >
+                          Editar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDeliveryRate(rate)}
+                          className="rounded-full bg-[#d84a4a] px-3 py-2 text-xs font-semibold text-white"
+                        >
+                          Excluir
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </section>
           <section className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
             <div className="rounded-[28px] border border-[#ebd8a2] bg-white p-6 shadow-sm">
               <div className="mb-5 flex items-center justify-between gap-4">
@@ -612,8 +942,9 @@ export default function AdminPage() {
                 <button
                   onClick={() => {
                     setForm(EMPTY_PRODUCT);
-                    setCreatingCategory(false);
                     setEditingId(null);
+                    setCategorySearch("");
+                    setCategoryMenuOpen(false);
                   }}
                   className="rounded-full border border-[#d9c074] bg-white px-3 py-2 text-sm font-semibold text-[#2d1d1e]"
                 >
@@ -634,33 +965,63 @@ export default function AdminPage() {
 
                   <label className="text-sm font-medium text-[#4c3b3d]">
                     Categoria
-                    <select
-                      value={creatingCategory ? "__new__" : form.category}
-                      onChange={(e) => {
-                        if (e.target.value === "__new__") {
-                          setCreatingCategory(true);
-                          setForm((current) => ({ ...current, category: "" }));
-                          return;
-                        }
-                        setCreatingCategory(false);
-                        setForm((current) => ({ ...current, category: e.target.value }));
-                      }}
-                      className="mt-2 w-full rounded-2xl border border-[#eadbb1] bg-[#fffdf8] px-4 py-3 outline-none"
-                    >
-                      <option value="">Selecione uma categoria</option>
-                      {categories.map((category) => <option key={category} value={category}>{category}</option>)}
-                      <option value="__new__">+ Criar nova categoria</option>
-                    </select>
-                    {creatingCategory ? (
+                    <div className="relative mt-2">
                       <input
-                        autoFocus
-                        required
-                        placeholder="Nome da nova categoria"
-                        onChange={(e) => setForm((current) => ({ ...current, category: e.target.value }))}
-                        className="mt-2 w-full rounded-2xl border border-[#eadbb1] bg-[#fffdf8] px-4 py-3 outline-none"
+                        value={categorySearch}
+                        onFocus={() => setCategoryMenuOpen(true)}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          setCategorySearch(value);
+                          setCategoryMenuOpen(true);
+                          setForm((current) => ({ ...current, category: "" }));
+                        }}
+                        placeholder="Pesquisar ou digitar categoria"
+                        className="w-full rounded-2xl border border-[#eadbb1] bg-[#fffdf8] px-4 py-3 pr-10 outline-none"
+                        autoComplete="off"
                       />
-                    ) : null}
-                    <span className="mt-2 block text-xs text-[#806b6b]">Categorias existentes ficam padronizadas no catálogo.</span>
+                      <button
+                        type="button"
+                        onClick={() => setCategoryMenuOpen((current) => !current)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#8d6f1d]"
+                        aria-label="Mostrar categorias"
+                      >
+                        ▾
+                      </button>
+                      {categoryMenuOpen ? (
+                        <div className="absolute z-20 mt-2 max-h-52 w-full overflow-auto rounded-2xl border border-[#eadbb1] bg-white p-2 shadow-xl">
+                          {categories
+                            .filter((category) => category.name.toLowerCase().includes(categorySearch.toLowerCase()))
+                            .map((category) => (
+                              <button
+                                type="button"
+                                key={category.id}
+                                onClick={() => {
+                                  setForm((current) => ({ ...current, category: category.name }));
+                                  setCategorySearch(category.name);
+                                  setCategoryMenuOpen(false);
+                                }}
+                                className="block w-full rounded-xl px-3 py-2 text-left hover:bg-[#fff7d9]"
+                              >
+                                {category.name}
+                              </button>
+                            ))}
+                          {categorySearch.trim().length >= 2 &&
+                            !categories.some((category) => category.name.toLowerCase() === categorySearch.trim().toLowerCase()) ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setForm((current) => ({ ...current, category: categorySearch.trim() }));
+                                setCategoryMenuOpen(false);
+                              }}
+                              className="mt-1 block w-full rounded-xl bg-[#f5e7aa] px-3 py-2 text-left font-semibold"
+                            >
+                              Usar &quot;{categorySearch.trim()}&quot; como nova categoria
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                    <span className="mt-2 block text-xs text-[#806b6b]">Selecione uma categoria existente ou use uma nova.</span>
                   </label>
                 </div>
 

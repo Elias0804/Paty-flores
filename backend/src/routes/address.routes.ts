@@ -28,7 +28,7 @@ router.post("/", async (req: AuthenticatedRequest, res, next) => {
   try {
     const data = addressSchema.parse(req.body);
     const address = await prisma.address.create({ data: { ...data, userId: req.user!.id } });
-    const shipping = await calculateShipping(formatAddress(address));
+    const shipping = await calculateShipping(formatAddress(address), address.neighborhood);
     return res.status(201).json({ address, shipping });
   } catch (error) { next(error); }
 });
@@ -41,7 +41,7 @@ router.delete("/:id", async (req: AuthenticatedRequest, res, next) => {
 router.post("/quote", async (req: AuthenticatedRequest, res, next) => {
   try {
     const data = addressSchema.omit({ label: true, recipientName: true }).parse(req.body);
-    return res.json(await calculateShipping(formatAddress(data)));
+    return res.json(await calculateShipping(formatAddress(data), data.neighborhood));
   } catch (error) { next(error); }
 });
 
