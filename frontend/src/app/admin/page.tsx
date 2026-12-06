@@ -3,6 +3,7 @@
 import { FormEvent, startTransition, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { API_URL } from "../../lib/store";
 
 type Product = {
   id?: string;
@@ -58,8 +59,6 @@ const EMPTY_PRODUCT: Product = {
   stock: 0,
   imageUrl: "",
 };
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 
 export default function AdminPage() {
   const router = useRouter();

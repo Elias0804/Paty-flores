@@ -1,6 +1,5 @@
-import jwt from "jsonwebtoken";
 
-const JWT_SECRET = process.env.JWT_SECRET ?? "paty-flores-dev-secret";
+import jwt from "jsonwebtoken";
 
 export type JwtUser = {
   id: string;
@@ -8,12 +7,32 @@ export type JwtUser = {
   role: "ADMIN" | "CUSTOMER";
 };
 
+function getJwtSecret(): string {
+  const secret = process.env.JWT_SECRET;
+
+  if (!secret || secret.length < 32) {
+    throw new Error(
+      "JWT_SECRET must be configured with at least 32 characters."
+    );
+  }
+
+  return secret;
+}
+
 export function signToken(user: JwtUser) {
-  return jwt.sign({ sub: user.id, email: user.email, role: user.role }, JWT_SECRET, {
-    expiresIn: "7d",
-  });
+  return jwt.sign(
+    {
+      sub: user.id,
+      email: user.email,
+      role: user.role,
+    },
+    getJwtSecret(),
+    {
+      expiresIn: "7d",
+    }
+  );
 }
 
 export function verifyToken(token: string): JwtUser & { sub: string } {
-  return jwt.verify(token, JWT_SECRET) as JwtUser & { sub: string };
+  return jwt.verify(token, getJwtSecret()) as JwtUser & { sub: string };
 }

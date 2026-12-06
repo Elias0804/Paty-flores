@@ -1,40 +1,75 @@
+
 import bcrypt from "bcryptjs";
 import app from "./app.js";
 import { prisma } from "./lib/prisma.js";
 
 async function ensureDefaultAdmin() {
-  const adminEmail = "admin@patyflores.com";
+  const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+  const adminPassword = process.env.ADMIN_PASSWORD;
+
+  // A criação do administrador é opcional.
+  // Sem as duas variáveis, nenhum administrador será criado automaticamente.
+  if (!adminEmail && !adminPassword) {
+    console.log("Admin creation skipped: credentials not configured.");
+    return;
+  }
+
+  if (!adminEmail || !adminPassword) {
+    throw new Error(
+      "Configure ADMIN_EMAIL and ADMIN_PASSWORD together."
+    );
+  }
+
+  if (adminPassword.length < 12) {
+    throw new Error(
+      "ADMIN_PASSWORD must contain at least 12 characters."
+    );
+  }
 
   const existingAdmin = await prisma.user.findUnique({
     where: { email: adminEmail },
   });
 
-  if (!existingAdmin) {
-    const hashedPassword = await bcrypt.hash("admin123", 10);
+  if (existingAdmin) {
+    if (existingAdmin.role !== "ADMIN") {
+      console.warn(
+        "The configured admin email already belongs to a non-admin user. No permissions were changed."
+      );
+    } else {
+      console.log("Configured administrator already exists.");
+    }
 
-    await prisma.user.create({
-      data: {
-        name: "Administrador",
-        email: adminEmail,
-        password: hashedPassword,
-        role: "ADMIN",
-      },
-    });
-
-    console.log("Default admin created: admin@patyflores.com / admin123");
-  } else if (existingAdmin.role !== "ADMIN") {
-    await prisma.user.update({
-      where: { id: existingAdmin.id },
-      data: { role: "ADMIN" },
-    });
-
-    console.log("Default admin permissions restored: admin@patyflores.com");
+    return;
   }
+
+  const hashedPassword = await bcrypt.hash(adminPassword, 12);
+
+  await prisma.user.create({
+    data: {
+      name: "Administrador",
+      email: adminEmail,
+      password: hashedPassword,
+      role: "ADMIN",
+    },
+  });
+
+  console.log("Configured administrator created successfully.");
 }
 
-const port = Number(process.env.PORT ?? 4000);
+async function startServer() {
+  const port = Number(process.env.PORT ?? 4000);
 
-app.listen(port, async () => {
+  await prisma.$connect();
+  console.log("Database connection established.");
+
   await ensureDefaultAdmin();
-  console.log(`Paty Flores API running on http://localhost:${port}`);
+
+  app.listen(port, "0.0.0.0", () => {
+    console.log(`Paty Flores API running on port ${port}.`);
+  });
+}
+
+startServer().catch((error: unknown) => {
+  console.error("Failed to start Paty Flores API:", error);
+  process.exitCode = 1;
 });
