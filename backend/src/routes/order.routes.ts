@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { requireAdmin, requireAuth, type AuthenticatedRequest } from "../middlewares/auth.middleware.js";
 import { calculateShipping, formatAddress } from "../utils/shipping.js";
+import { getRouteId } from "../utils/route-param.js";
 
 const router = Router();
 type ProductRecord = { id: string; name: string; price: unknown; stock: number };
@@ -97,17 +98,27 @@ router.get("/mine", requireAuth, async (req: AuthenticatedRequest, res, next) =>
   }
 });
 
+
 router.get("/:id", requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
-    const order = await prisma.order.findUnique({ where: { id: req.params.id }, include: orderInclude });
+    const id = getRouteId(req, res);
+    if (!id) return;
+
+    const order = await prisma.order.findUnique({
+      where: { id },
+      include: orderInclude,
+    });
+
     if (!order || (req.user!.role !== "ADMIN" && order.userId !== req.user!.id)) {
       return res.status(404).json({ message: "Pedido não encontrado." });
     }
+
     return res.json(order);
   } catch (error) {
-    next(error);
+    return next(error);
   }
 });
+
 
 router.get("/", requireAuth, requireAdmin, async (_req, res, next) => {
   try {
@@ -118,14 +129,34 @@ router.get("/", requireAuth, requireAdmin, async (_req, res, next) => {
   }
 });
 
+
 router.patch("/:id/status", requireAuth, requireAdmin, async (req, res, next) => {
   try {
-    const status = z.object({ status: z.enum(["PENDING", "CONFIRMED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"]) }).parse(req.body);
-    const order = await prisma.order.update({ where: { id: req.params.id }, data: { status: status.status }, include: orderInclude });
+    const id = getRouteId(req, res);
+    if (!id) return;
+
+    const status = z.object({
+      status: z.enum([
+        "PENDING",
+        "CONFIRMED",
+        "PREPARING",
+        "OUT_FOR_DELIVERY",
+        "DELIVERED",
+        "CANCELLED",
+      ]),
+    }).parse(req.body);
+
+    const order = await prisma.order.update({
+      where: { id },
+      data: { status: status.status },
+      include: orderInclude,
+    });
+
     return res.json(order);
   } catch (error) {
-    next(error);
+    return next(error);
   }
 });
+
 
 export default router;

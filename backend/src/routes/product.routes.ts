@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { requireAdmin, requireAuth, type AuthenticatedRequest } from "../middlewares/auth.middleware.js";
+import { getRouteId } from "../utils/route-param.js";
 
 const router = Router();
 
@@ -22,17 +23,26 @@ router.get("/", async (_req, res) => {
   res.json(products);
 });
 
-router.get("/:id", async (req, res) => {
-  const product = await prisma.product.findUnique({
-    where: { id: req.params.id },
-  });
 
-  if (!product) {
-    return res.status(404).json({ message: "Produto não encontrado." });
+router.get("/:id", async (req, res, next) => {
+  try {
+    const id = getRouteId(req, res);
+    if (!id) return;
+
+    const product = await prisma.product.findUnique({
+      where: { id },
+    });
+
+    if (!product) {
+      return res.status(404).json({ message: "Produto não encontrado." });
+    }
+
+    return res.json(product);
+  } catch (error) {
+    return next(error);
   }
-
-  return res.json(product);
 });
+
 
 router.post("/", requireAuth, requireAdmin, async (req: AuthenticatedRequest, res, next) => {
   try {
@@ -61,10 +71,15 @@ router.post("/", requireAuth, requireAdmin, async (req: AuthenticatedRequest, re
   }
 });
 
+
 router.put("/:id", requireAuth, requireAdmin, async (req: AuthenticatedRequest, res, next) => {
   try {
+    const id = getRouteId(req, res);
+    if (!id) return;
+
     const data = productSchema.parse(req.body);
     const categoryName = data.category.trim();
+
     await prisma.category.upsert({
       where: { name: categoryName },
       update: {},
@@ -72,7 +87,7 @@ router.put("/:id", requireAuth, requireAdmin, async (req: AuthenticatedRequest, 
     });
 
     const product = await prisma.product.update({
-      where: { id: req.params.id },
+      where: { id },
       data: {
         name: data.name,
         description: data.description,
@@ -85,20 +100,24 @@ router.put("/:id", requireAuth, requireAdmin, async (req: AuthenticatedRequest, 
 
     return res.json(product);
   } catch (error) {
-    next(error);
+    return next(error);
   }
 });
 
 router.delete("/:id", requireAuth, requireAdmin, async (req: AuthenticatedRequest, res, next) => {
   try {
+    const id = getRouteId(req, res);
+    if (!id) return;
+
     await prisma.product.delete({
-      where: { id: req.params.id },
+      where: { id },
     });
 
     return res.status(204).send();
   } catch (error) {
-    next(error);
+    return next(error);
   }
 });
+
 
 export default router;

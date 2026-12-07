@@ -10,7 +10,7 @@
     "declaration": false,
     "declarationMap": false,
     "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
+    "exactOptionalPropertyTypes": false,
     "strict": true,
     "verbatimModuleSyntax": true,
     "isolatedModules": true,

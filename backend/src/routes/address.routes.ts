@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { requireAuth, type AuthenticatedRequest } from "../middlewares/auth.middleware.js";
 import { calculateShipping, formatAddress } from "../utils/shipping.js";
+import { getRouteId } from "../utils/route-param.js";
 
 const router = Router();
 const addressSchema = z.object({
@@ -33,10 +34,25 @@ router.post("/", async (req: AuthenticatedRequest, res, next) => {
   } catch (error) { next(error); }
 });
 
+
 router.delete("/:id", async (req: AuthenticatedRequest, res, next) => {
-  try { await prisma.address.deleteMany({ where: { id: req.params.id, userId: req.user!.id } }); return res.status(204).send(); }
-  catch (error) { next(error); }
+  try {
+    const id = getRouteId(req, res);
+    if (!id) return;
+
+    await prisma.address.deleteMany({
+      where: {
+        id,
+        userId: req.user!.id,
+      },
+    });
+
+    return res.status(204).send();
+  } catch (error) {
+    return next(error);
+  }
 });
+
 
 router.post("/quote", async (req: AuthenticatedRequest, res, next) => {
   try {

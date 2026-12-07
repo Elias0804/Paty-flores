@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { requireAdmin, requireAuth, type AuthenticatedRequest } from "../middlewares/auth.middleware.js";
+import { getRouteId } from "../utils/route-param.js";
 
 const router = Router();
 
@@ -45,46 +46,71 @@ router.post("/", requireAuth, requireAdmin, async (req: AuthenticatedRequest, re
 	}
 });
 
+
 router.put("/:id", requireAuth, requireAdmin, async (req: AuthenticatedRequest, res, next) => {
-	try {
-		const data = categorySchema.parse(req.body);
-		const current = await prisma.category.findUnique({ where: { id: req.params.id } });
-		if (!current) return res.status(404).json({ message: "Categoria não encontrada." });
+  try {
+    const id = getRouteId(req, res);
+    if (!id) return;
 
-		await prisma.$transaction([
-			prisma.category.update({
-				where: { id: req.params.id },
-				data: { name: data.name },
-			}),
-			prisma.product.updateMany({
-				where: { category: current.name },
-				data: { category: data.name },
-			}),
-		]);
+    const data = categorySchema.parse(req.body);
 
-		return res.json({ id: req.params.id, name: data.name });
-	} catch (error) {
-		return next(error);
-	}
+    const current = await prisma.category.findUnique({
+      where: { id },
+    });
+
+    if (!current) {
+      return res.status(404).json({ message: "Categoria não encontrada." });
+    }
+
+    await prisma.$transaction([
+      prisma.category.update({
+        where: { id },
+        data: { name: data.name },
+      }),
+      prisma.product.updateMany({
+        where: { category: current.name },
+        data: { category: data.name },
+      }),
+    ]);
+
+    return res.json({ id, name: data.name });
+  } catch (error) {
+    return next(error);
+  }
 });
+
+
 
 router.delete("/:id", requireAuth, requireAdmin, async (req: AuthenticatedRequest, res, next) => {
-	try {
-		const category = await prisma.category.findUnique({ where: { id: req.params.id } });
-		if (!category) return res.status(404).json({ message: "Categoria não encontrada." });
+  try {
+    const id = getRouteId(req, res);
+    if (!id) return;
 
-		const productCount = await prisma.product.count({ where: { category: category.name } });
-		if (productCount > 0) {
-			return res.status(409).json({
-				message: `Não é possível excluir: existem ${productCount} produto(s) nesta categoria.`,
-			});
-		}
+    const category = await prisma.category.findUnique({
+      where: { id },
+    });
 
-		await prisma.category.delete({ where: { id: req.params.id } });
-		return res.status(204).send();
-	} catch (error) {
-		return next(error);
-	}
+    if (!category) {
+      return res.status(404).json({ message: "Categoria não encontrada." });
+    }
+
+    const productCount = await prisma.product.count({
+      where: { category: category.name },
+    });
+
+    if (productCount > 0) {
+      return res.status(409).json({
+        message: `Não é possível excluir: existem ${productCount} produto(s) nesta categoria.`,
+      });
+    }
+
+    await prisma.category.delete({ where: { id } });
+
+    return res.status(204).send();
+  } catch (error) {
+    return next(error);
+  }
 });
+
 
 export default router;
