@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { useRouter } from "next/navigation";
 import { addToCart, API_URL, cartCount, cartSubtotal, getCart, price, type CartItem, type Product } from "../lib/store";
+import { DEFAULT_STOREFRONT_SETTINGS, getWhatsAppNumber, type StorefrontSettings } from "../lib/storefront";
 
 const categoryAccents = [
   "from-[#dff3d4] via-[#edf8e6] to-[#f5f8ef]",
@@ -14,21 +15,23 @@ const categoryAccents = [
   "from-[#f3d9e7] via-[#fff3f8] to-[#fffafc]",
 ];
 
-const careTips = [
-  "Regue conforme o nível de luz e clima do ambiente.",
-  "Use vasos com boa drenagem para plantas mais sensíveis.",
-  "Mantenha as flores em local fresco e longe de calor direto.",
-];
+type StoreCategory = {
+  id: string;
+  name: string;
+  imageUrl?: string | null;
+};
 
 export default function Home() {
   const router = useRouter();
   const [user, setUser] = useState<{ name: string; role: string } | null>(null);
-  const [categories, setCategories] = useState<string[]>([]);
+  const [categories, setCategories] = useState<StoreCategory[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState("");
   const [message, setMessage] = useState("");
+  const [settingsError, setSettingsError] = useState("");
+  const [storefrontSettings, setStorefrontSettings] = useState<StorefrontSettings>(DEFAULT_STOREFRONT_SETTINGS);
 
   useEffect(() => {
     const updateUser = () => {
@@ -40,6 +43,16 @@ export default function Home() {
       }
     };
     const updateCart = () => setCartItems(getCart());
+    const loadStorefrontSettings = async () => {
+      try {
+        const response = await fetch(`${API_URL}/api/storefront`);
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message || "Não foi possível carregar as configurações da loja.");
+        setStorefrontSettings(result);
+      } catch (error) {
+        setSettingsError(error instanceof Error ? error.message : "Não foi possível carregar as configurações da loja.");
+      }
+    };
     const loadCatalog = async () => {
       try {
         const [productsResponse, categoriesResponse] = await Promise.all([
@@ -51,10 +64,12 @@ export default function Home() {
         }
         const [productData, categoryData] = await Promise.all([
           productsResponse.json() as Promise<Product[]>,
-          categoriesResponse.json() as Promise<Array<string | { name: string }>>,
+          categoriesResponse.json() as Promise<Array<string | { id?: string; name: string; imageUrl?: string | null }>>,
         ]);
         setProducts(productData);
-        setCategories(categoryData.map((category) => typeof category === "string" ? category : category.name));
+        setCategories(categoryData.map((category) => typeof category === "string"
+          ? { id: `category-${category}`, name: category }
+          : { id: category.id ?? `category-${category.name}`, name: category.name, imageUrl: category.imageUrl }));
       } catch (error) {
         setCatalogError(error instanceof Error ? error.message : "Não foi possível carregar o catálogo.");
       } finally {
@@ -64,6 +79,7 @@ export default function Home() {
     updateUser();
     updateCart();
     void loadCatalog();
+    void loadStorefrontSettings();
     window.addEventListener("auth-updated", updateUser);
     window.addEventListener("storage", updateUser);
     window.addEventListener("cart-updated", updateCart);
@@ -73,6 +89,17 @@ export default function Home() {
       window.removeEventListener("cart-updated", updateCart);
     };
   }, []);
+
+  const storefrontStyle = {
+    "--store-background": storefrontSettings.colors.background,
+    "--store-primary": storefrontSettings.colors.primary,
+    "--store-accent": storefrontSettings.colors.accent,
+    "--store-accent-soft": storefrontSettings.colors.accentSoft,
+  } as CSSProperties;
+  const whatsappNumber = getWhatsAppNumber(storefrontSettings.whatsappPhone);
+  const whatsappLink = whatsappNumber
+    ? `https://wa.me/${whatsappNumber}?text=${encodeURIComponent("Olá! Gostaria de saber mais sobre os produtos da Paty Flores.")}`
+    : null;
 
   function addProductToCart(product: Product) {
     if (!user || user.role !== "CUSTOMER") {
@@ -84,9 +111,20 @@ export default function Home() {
     setMessage(`${product.name} foi adicionado ao carrinho.`);
   }
 
+  function logout() {
+    localStorage.removeItem("paty_token");
+    localStorage.removeItem("paty_user");
+    setUser(null);
+    window.dispatchEvent(new Event("auth-updated"));
+    router.push("/login");
+  }
+
   return (
-    <div className="min-h-screen bg-[#f7f4f0] text-[#2d1d1e]">
+    <div className="storefront min-h-screen bg-[#f7f4f0] text-[#2d1d1e]" style={storefrontStyle}>
       <div className="botanical-bg" aria-hidden="true" />
+      {storefrontSettings.announcement && (
+        <p className="bg-[#2d1d1e] px-4 py-2 text-center text-sm font-semibold text-white">{storefrontSettings.announcement}</p>
+      )}
 
       <header className="relative z-10 mx-auto w-full max-w-7xl px-4 py-5 md:px-8">
         <div className="rounded-full border border-[#e5d9b1] bg-[rgba(255,252,247,0.9)] px-4 shadow-[0_10px_30px_rgba(93,73,43,0.08)] backdrop-blur-sm">
@@ -101,9 +139,9 @@ export default function Home() {
 
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-[0.35em] text-[#8a6a2d]">
-                  Paty Flores
+                  {storefrontSettings.brandName}
                 </p>
-                <p className="text-sm font-medium text-[#4a2d2f]">Floricultura & presentes</p>
+                <p className="text-sm font-medium text-[#4a2d2f]">{storefrontSettings.brandDescription}</p>
               </div>
             </div>
 
@@ -126,6 +164,17 @@ export default function Home() {
               <Link href={user ? "/conta" : "/login"} className="hidden rounded-full border border-[#e5d9b1] bg-white px-4 py-2 text-sm font-semibold text-[#2d1d1e] md:inline-flex">
                 {user ? `Olá, ${user.name.split(" ")[0]}` : "Entrar"}
               </Link>
+              {user && (
+                <button
+                  type="button"
+                  onClick={logout}
+                  aria-label="Sair da conta e entrar com outra"
+                  title="Sair da conta e entrar com outra"
+                  className="rounded-full border border-[#e5d9b1] bg-white px-3 py-2 text-sm font-semibold text-[#2d1d1e]"
+                >
+                  Sair
+                </button>
+              )}
               {user?.role === "ADMIN" && <Link href="/admin" className="hidden rounded-full bg-[#f3d77d] px-4 py-2 text-sm font-semibold text-[#2d1d1e] md:inline-flex">Gerenciar loja</Link>}
               <Link href="/carrinho" className="inline-flex items-center gap-2 rounded-full bg-[#2d1d1e] px-4 py-2 text-sm font-semibold text-[#fffaf5] transition hover:bg-[#4b2a2d]">
                 Carrinho
@@ -143,17 +192,16 @@ export default function Home() {
           <div>
             <div className="mb-5 flex items-center gap-3 text-xs font-bold uppercase tracking-[0.24em] text-[#7b651d]">
               <span className="inline-block h-2.5 w-2.5 rounded-full bg-[#e3b82e]" />
-              Loja oficial
+              {storefrontSettings.heroEyebrow}
             </div>
 
             <h1 className="max-w-xl text-5xl font-semibold leading-[0.95] tracking-[-0.07em] text-[#241819] md:text-6xl">
-              Flores, plantas e
-              <span className="block text-[#c79f31]">presentes com alma.</span>
+              {storefrontSettings.heroTitle}
+              <span className="block text-[#c79f31]">{storefrontSettings.heroHighlight}</span>
             </h1>
 
             <p className="mt-6 max-w-lg text-lg leading-8 text-[#5a4445]">
-              Descubra plantas, vasos, arranjos, buquês e presentes especiais para decorar,
-              surpreender e transformar cada momento em uma experiência acolhedora.
+              {storefrontSettings.heroDescription}
             </p>
 
             <div className="mt-8 flex flex-col gap-4 sm:flex-row">
@@ -161,28 +209,39 @@ export default function Home() {
                 href="#ofertas"
                 className="rounded-full bg-[#e0b63b] px-6 py-3 text-center text-sm font-semibold text-[#1a0f10] shadow-[0_12px_24px_rgba(224,182,59,0.28)] transition hover:bg-[#d2a225]"
               >
-                {user?.role === "ADMIN" ? "Ver loja como cliente" : "Comprar agora"}
+                {user?.role === "ADMIN" ? "Ver loja como cliente" : storefrontSettings.heroPrimaryButton}
               </Link>
               {user?.role === "ADMIN" ? (
                 <Link href="/admin" className="rounded-full border border-[#d9c074] bg-white px-6 py-3 text-center text-sm font-semibold text-[#2d1d1e] transition hover:border-[#8b6f20] hover:text-[#8b6f20]">
-                  Alterar preços ou incluir mercadorias
+                  {storefrontSettings.heroSecondaryButton}
                 </Link>
               ) : (
                 <Link href="/conta" className="rounded-full border border-[#d9c074] bg-white px-6 py-3 text-center text-sm font-semibold text-[#2d1d1e] transition hover:border-[#8b6f20] hover:text-[#8b6f20]">
-                  Minha conta e perfil
+                  {storefrontSettings.heroSecondaryButton}
                 </Link>
+              )}
+              {whatsappLink && (
+                <a
+                  href={whatsappLink}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-full border border-[#b8d7b3] bg-[#f0f8ed] px-6 py-3 text-center text-sm font-semibold text-[#315d36] transition hover:bg-[#e2f1de]"
+                >
+                  Fale pelo WhatsApp
+                </a>
               )}
             </div>
 
             {message && <p role="status" className="mt-4 rounded-xl bg-[#e7f4e3] px-4 py-3 text-sm font-semibold text-[#355b31]">{message}</p>}
             {catalogError && <p role="alert" className="mt-4 rounded-xl bg-[#f9e1dc] px-4 py-3 text-sm font-semibold text-[#8b3830]">{catalogError}</p>}
+            {settingsError && <p role="alert" className="mt-4 rounded-xl bg-[#f9e1dc] px-4 py-3 text-sm font-semibold text-[#8b3830]">{settingsError}</p>}
 
             <div className="mt-8 flex flex-wrap gap-3">
               {[
-                "Entrega em até 48h",
+                "Entrega por bairro ou rua",
                 "Pagamento por cartão",
                 user ? "Conta conectada" : "Área do cliente",
-                "Frete por região",
+                "Frete definido pela loja",
               ].map((item) => (
                 <span
                   key={item}
@@ -196,8 +255,8 @@ export default function Home() {
 
           <div className="relative flex items-center justify-center">
             <img
-              src="/logo-paty-flores.svg"
-              alt="Paty Flores logo"
+              alt={storefrontSettings.brandName}
+              src={storefrontSettings.heroImageUrl || "/logo-paty-flores.svg"}
               className="h-auto w-full max-w-[720px] drop-shadow-[0_25px_35px_rgba(77,47,26,0.18)]"
             />
           </div>
@@ -205,9 +264,9 @@ export default function Home() {
 
         <section className="mb-14 grid gap-4 md:grid-cols-3">
           {[
-            { label: "Taxa de entrega", value: "calculada por bairro no checkout" },
-            { label: "Pagamento seguro", value: "cartão, pix e boleto" },
-            { label: "Atendimento", value: "suporte ao cliente" },
+            { label: storefrontSettings.deliveryFeatureLabel, value: storefrontSettings.deliveryFeatureValue },
+            { label: storefrontSettings.paymentFeatureLabel, value: storefrontSettings.paymentFeatureValue },
+            { label: storefrontSettings.supportFeatureLabel, value: storefrontSettings.supportFeatureValue },
           ].map((item) => (
             <div key={item.label} className="rounded-[1.5rem] border border-[#eadbb0] bg-white p-5 text-center shadow-sm">
               <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#8a6a2d]">{item.label}</p>
@@ -220,10 +279,10 @@ export default function Home() {
           <div className="mb-7 flex items-end justify-between gap-4">
             <div>
               <p className="text-sm font-bold uppercase tracking-[0.2em] text-[#8d6b24]">
-                Categorias
+                {storefrontSettings.categoryEyebrow}
               </p>
               <h2 className="mt-2 text-3xl font-semibold tracking-[-0.05em] text-[#201617]">
-                Escolha o que combina com você
+                {storefrontSettings.categoryTitle}
               </h2>
             </div>
             <Link href="#ofertas" className="hidden text-sm font-semibold text-[#8b6f20] md:inline-flex">
@@ -238,12 +297,16 @@ export default function Home() {
           ) : (
             <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
               {categories.map((category, index) => {
-                const categoryProducts = products.filter((product) => product.category === category);
+                const categoryProducts = products.filter((product) => product.category === category.name);
                 return (
-                  <Link key={category} href={`/produtos?categoria=${encodeURIComponent(category)}`} className="rounded-[1.8rem] border border-[#ecdca6] bg-white p-5 shadow-[0_18px_40px_rgba(122,101,44,0.06)] transition hover:-translate-y-1">
-                    <div className={`h-36 rounded-[1.3rem] bg-gradient-to-br ${categoryAccents[index % categoryAccents.length]}`} />
+                  <Link key={category.id} href={`/produtos?categoria=${encodeURIComponent(category.name)}`} className="rounded-[1.8rem] border border-[#ecdca6] bg-white p-5 shadow-[0_18px_40px_rgba(122,101,44,0.06)] transition hover:-translate-y-1">
+                    {category.imageUrl ? (
+                      <img src={category.imageUrl} alt={category.name} className="h-36 w-full rounded-[1.3rem] object-cover" />
+                    ) : (
+                      <div className={`h-36 rounded-[1.3rem] bg-gradient-to-br ${categoryAccents[index % categoryAccents.length]}`} />
+                    )}
                     <div className="mt-5">
-                      <h3 className="text-xl font-semibold text-[#201617]">{category}</h3>
+                      <h3 className="text-xl font-semibold text-[#201617]">{category.name}</h3>
                       <p className="mt-3 text-base leading-7 text-[#5f4a49]">
                         {categoryProducts.length} {categoryProducts.length === 1 ? "produto disponível" : "produtos disponíveis"}
                       </p>
@@ -259,10 +322,10 @@ export default function Home() {
           <div className="mb-7 flex items-end justify-between gap-4">
             <div>
               <p className="text-sm font-bold uppercase tracking-[0.2em] text-[#8d6b24]">
-                Catálogo atualizado
+                {storefrontSettings.productsEyebrow}
               </p>
               <h2 className="mt-2 text-3xl font-semibold tracking-[-0.05em] text-[#201617]">
-                Produtos da loja
+                {storefrontSettings.productsTitle}
               </h2>
             </div>
             {user?.role === "ADMIN" ? (
@@ -318,22 +381,32 @@ export default function Home() {
           <div className="grid gap-8 lg:grid-cols-[1fr_1.1fr] lg:items-center">
             <div>
               <p className="text-sm font-bold uppercase tracking-[0.2em] text-[#8d6b24]">
-                Aprenda a cuidar
+                {storefrontSettings.careEyebrow}
               </p>
               <h2 className="mt-2 text-3xl font-semibold tracking-[-0.05em] text-[#201617]">
-                Plantas que vivem felizes no seu espaço
+                {storefrontSettings.careTitle}
               </h2>
             </div>
 
             <div className="space-y-4">
-              {careTips.map((tip) => (
-                <div key={tip} className="flex items-start gap-3 rounded-2xl border border-[#efdca8] bg-white p-4">
-                  <span className="mt-1 flex h-7 w-7 items-center justify-center rounded-full bg-[#f5e7aa] text-sm font-bold text-[#6d5118]">
-                    ✓
-                  </span>
-                  <p className="text-base leading-7 text-[#5f4a49]">{tip}</p>
-                </div>
-              ))}
+              {storefrontSettings.careTips.map((tip) => {
+                const linkedProduct = products.find((product) => product.id === tip.productId);
+                return (
+                  <div key={tip.id} className="flex items-start gap-3 rounded-2xl border border-[#efdca8] bg-white p-4">
+                    <span className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#f5e7aa] text-sm font-bold text-[#6d5118]">
+                      ✓
+                    </span>
+                    <div>
+                      <p className="text-base leading-7 text-[#5f4a49]">{tip.text}</p>
+                      {linkedProduct && (
+                        <Link href={`/produtos/${linkedProduct.id}`} className="mt-2 inline-flex text-sm font-semibold text-[#8b6f20] hover:underline">
+                          Ver {linkedProduct.name}
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </section>
@@ -343,10 +416,10 @@ export default function Home() {
             <div className="mb-6 flex items-center justify-between gap-4">
               <div>
                 <p className="text-sm font-bold uppercase tracking-[0.2em] text-[#8d6b24]">
-                  {user?.role === "ADMIN" ? "Área administrativa" : "Área do cliente"}
+                  {storefrontSettings.accountEyebrow}
                 </p>
                 <h2 className="mt-2 text-3xl font-semibold tracking-[-0.04em] text-[#201617]">
-                  {user ? `Olá, ${user.name.split(" ")[0]}` : "Sua conta Paty Flores"}
+                  {user ? `Olá, ${user.name.split(" ")[0]}` : storefrontSettings.accountTitle}
                 </h2>
               </div>
               <span className="rounded-full bg-[#f4e6a5] px-3 py-1 text-xs font-bold uppercase tracking-[0.18em] text-[#6c5518]">
@@ -387,9 +460,9 @@ export default function Home() {
             <div className="mb-5 flex items-center justify-between">
               <div>
                 <p className="text-sm font-bold uppercase tracking-[0.2em] text-[#e5d36d]">
-                  Carrinho
+                  {storefrontSettings.cartEyebrow}
                 </p>
-                <h3 className="mt-2 text-2xl font-semibold">Resumo do pedido</h3>
+                <h3 className="mt-2 text-2xl font-semibold">{storefrontSettings.cartTitle}</h3>
               </div>
               <span className="rounded-full bg-[#f3d77d] px-3 py-1 text-xs font-bold text-[#2d1d1e]">
                 {cartCount(cartItems)} {cartCount(cartItems) === 1 ? "item" : "itens"}
@@ -425,7 +498,7 @@ export default function Home() {
 
             <div className="mt-6">
               <p className="mb-3 text-sm font-semibold uppercase tracking-[0.18em] text-[#e5d36d]">
-                Pagamento
+                {storefrontSettings.paymentTitle}
               </p>
               <div className="flex gap-2">
                 {['Visa', 'Mastercard', 'Pix', 'Boleto'].map((method) => (
@@ -444,7 +517,12 @@ export default function Home() {
       </main>
 
       <footer className="relative z-10 mx-auto flex w-full max-w-7xl flex-col justify-between gap-4 border-t border-[#ead7a7] px-4 py-8 text-sm text-[#664f4f] md:flex-row md:items-center md:px-8">
-        <p>© 2026 Paty Flores</p>
+        <div>
+          <p>{storefrontSettings.footerText}</p>
+          <p className="mt-2">{storefrontSettings.storeAddress}{storefrontSettings.storeAddressReference ? ` · ${storefrontSettings.storeAddressReference}` : ""}</p>
+          <p className="mt-1">CNPJ {storefrontSettings.companyCnpj} · {storefrontSettings.storeHours}</p>
+          {storefrontSettings.mapsUrl && <a href={storefrontSettings.mapsUrl} target="_blank" rel="noreferrer" className="mt-1 inline-block font-semibold underline">Ver localização</a>}
+        </div>
         <div className="flex flex-wrap gap-5">
           <a href="#colecoes" className="transition hover:text-[#2d1d1e]">Coleções</a>
           <a href="#ofertas" className="transition hover:text-[#2d1d1e]">Ofertas</a>

@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { FormEvent, startTransition, useEffect, useMemo, useState } from "react";
 import StoreHeader from "../../components/StoreHeader";
 import { API_URL, price, type Product } from "../../lib/store";
 
-type Session = { id: string; name: string; email: string; role: string };
+type Session = { id: string; name: string; email: string; role: string; whatsappNumber?: string | null; whatsappVerified?: boolean; priceAlertsOptIn?: boolean };
 type Address = {
   id: string;
   label: string;
@@ -17,6 +18,8 @@ type Address = {
   city: string;
   state: string;
   postalCode: string;
+  recipientMessage?: string | null;
+  anonymousGift?: boolean;
 };
 type Order = {
   id: string;
@@ -42,9 +45,11 @@ const emptyAddress: AddressForm = {
   number: "",
   complement: "",
   neighborhood: "",
-  city: "",
-  state: "",
+  city: "Rio de Janeiro",
+  state: "RJ",
   postalCode: "",
+  recipientMessage: "",
+  anonymousGift: false,
 };
 
 const tabs: { id: Tab; label: string }[] = [
@@ -56,6 +61,7 @@ const tabs: { id: Tab; label: string }[] = [
 ];
 
 export default function AccountPage() {
+  const router = useRouter();
   const [session, setSession] = useState<Session | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [addresses, setAddresses] = useState<Address[]>([]);
@@ -64,12 +70,16 @@ export default function AccountPage() {
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([]);
   const [activeTab, setActiveTab] = useState<Tab>("catalog");
   const [selectedCategory, setSelectedCategory] = useState("Todas");
-  const [profileForm, setProfileForm] = useState({ name: "", email: "" });
+  const [profileForm, setProfileForm] = useState({ name: "", email: "", whatsappNumber: "", priceAlertsOptIn: false });
   const [addressForm, setAddressForm] = useState<AddressForm>(emptyAddress);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [cepStatus, setCepStatus] = useState<"idle" | "loading" | "valid" | "invalid">("idle");
+  const [cepMessage, setCepMessage] = useState("");
+  const [whatsappCode, setWhatsappCode] = useState("");
+  const [whatsappCodeRequested, setWhatsappCodeRequested] = useState(false);
 
   useEffect(() => {
     const token = localStorage.getItem("paty_token");
@@ -102,7 +112,12 @@ export default function AccountPage() {
         ]);
         const user = profileData.user as Session & { paymentMethods?: PaymentMethod[] };
         setSession(user);
-        setProfileForm({ name: user.name, email: user.email });
+        setProfileForm({
+          name: user.name,
+          email: user.email,
+          whatsappNumber: user.whatsappNumber ?? "",
+          priceAlertsOptIn: user.priceAlertsOptIn ?? false,
+        });
         setPaymentMethods(user.paymentMethods ?? []);
         localStorage.setItem("paty_user", JSON.stringify(user));
         setOrders(orderData);
@@ -140,8 +155,14 @@ export default function AccountPage() {
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || "Não foi possível salvar seus dados.");
+      if (result.user.whatsappNumber !== session?.whatsappNumber) setWhatsappCodeRequested(false);
       setSession(result.user);
-      setProfileForm({ name: result.user.name, email: result.user.email });
+      setProfileForm({
+        name: result.user.name,
+        email: result.user.email,
+        whatsappNumber: result.user.whatsappNumber ?? "",
+        priceAlertsOptIn: result.user.priceAlertsOptIn ?? false,
+      });
       localStorage.setItem("paty_user", JSON.stringify(result.user));
       window.dispatchEvent(new Event("auth-updated"));
       setMessage(successMessage);
@@ -157,10 +178,93 @@ export default function AccountPage() {
     await persistProfile("Seus dados foram atualizados.");
   }
 
+  async function requestWhatsappVerification() {
+    const token = localStorage.getItem("paty_token");
+    if (!token) return;
+    if (profileForm.whatsappNumber.replace(/\D/g, "") !== (session?.whatsappNumber ?? "")) {
+      setError("Salve o número atualizado antes de solicitar a verificação.");
+      return;
+    }
+    setError("");
+    setMessage("");
+    try {
+      const response = await fetch(`${API_URL}/api/auth/whatsapp/verification/request`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Não foi possível solicitar a verificação.");
+      setWhatsappCodeRequested(true);
+      setMessage(result.message);
+    } catch (verificationError) {
+      setError(verificationError instanceof Error ? verificationError.message : "Não foi possível solicitar a verificação.");
+    }
+  }
+
+  async function confirmWhatsappVerification() {
+    const token = localStorage.getItem("paty_token");
+    if (!token) return;
+    setError("");
+    setMessage("");
+    try {
+      const response = await fetch(`${API_URL}/api/auth/whatsapp/verification/confirm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ code: whatsappCode }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Não foi possível confirmar o código.");
+      setSession((current) => current ? { ...current, whatsappVerified: true } : current);
+      setWhatsappCodeRequested(false);
+      setWhatsappCode("");
+      setMessage(result.message);
+    } catch (verificationError) {
+      setError(verificationError instanceof Error ? verificationError.message : "Não foi possível confirmar o código.");
+    }
+  }
+
+  async function validatePostalCode(postalCode: string) {
+    const cleanedPostalCode = postalCode.replace(/\D/g, "");
+    if (cleanedPostalCode.length !== 8) {
+      setCepStatus("invalid");
+      setCepMessage("Informe um CEP válido com 8 dígitos.");
+      return false;
+    }
+
+    setCepStatus("loading");
+    setCepMessage("Validando CEP...");
+    try {
+      const response = await fetch(`${API_URL}/api/addresses/validate-cep`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ postalCode: cleanedPostalCode }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "CEP não encontrado.");
+
+      setAddressForm((current) => ({
+        ...current,
+        postalCode: result.postalCode,
+        street: result.street || current.street,
+        neighborhood: result.neighborhood || current.neighborhood,
+        city: "Rio de Janeiro",
+        state: "RJ",
+      }));
+      setCepStatus("valid");
+      setCepMessage("CEP válido. Os dados foram preenchidos automaticamente.");
+      return true;
+    } catch (validateError) {
+      setCepStatus("invalid");
+      setCepMessage(validateError instanceof Error ? validateError.message : "Não foi possível validar o CEP.");
+      return false;
+    }
+  }
+
   async function addAddress(event: FormEvent) {
     event.preventDefault();
     const token = localStorage.getItem("paty_token");
     if (!token) return;
+    if (!(await validatePostalCode(addressForm.postalCode))) return;
     setSaving(true);
     setError("");
     setMessage("");
@@ -174,6 +278,8 @@ export default function AccountPage() {
       if (!response.ok) throw new Error(result.message || "Não foi possível salvar o endereço.");
       setAddresses((current) => [result.address, ...current]);
       setAddressForm(emptyAddress);
+      setCepStatus("idle");
+      setCepMessage("");
       setMessage("Endereço de entrega adicionado.");
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Não foi possível salvar o endereço.");
@@ -204,6 +310,7 @@ export default function AccountPage() {
     localStorage.removeItem("paty_user");
     setSession(null);
     window.dispatchEvent(new Event("auth-updated"));
+    router.replace("/login");
   }
 
   if (loading) {
@@ -226,7 +333,7 @@ export default function AccountPage() {
           </div>
           <div className="flex gap-2">
             {session.role === "ADMIN" && <Link href="/admin" className="rounded-full border border-[#d9c074] px-4 py-2 text-sm font-bold">Painel admin</Link>}
-            <button onClick={logout} className="rounded-full border border-[#d9c074] px-4 py-2 text-sm font-bold">Sair</button>
+            <button onClick={logout} className="rounded-full border border-[#d9c074] px-4 py-2 text-sm font-bold">Sair e trocar conta</button>
           </div>
         </div>
 
@@ -296,7 +403,7 @@ export default function AccountPage() {
         {activeTab === "profile" && (
           <section className="mt-8 max-w-2xl rounded-[24px] border border-[#eadbb1] bg-white p-6">
             <h2 className="text-2xl font-semibold">Editar perfil</h2>
-            <p className="mt-2 text-sm text-[#6a5555]">Atualize o nome e o e-mail associados à sua conta.</p>
+            <p className="mt-2 text-sm text-[#6a5555]">Atualize seus dados e confirme o WhatsApp para habilitar a recuperação de senha por esse canal.</p>
             <form onSubmit={saveProfile} className="mt-5 space-y-4">
               <label className="block text-sm font-semibold">Nome completo
                 <input required minLength={2} value={profileForm.name} onChange={(event) => setProfileForm((current) => ({ ...current, name: event.target.value }))} className="mt-2 w-full rounded-xl border border-[#eadbb1] px-4 py-3 outline-none focus:border-[#c69d2f]" />
@@ -304,8 +411,30 @@ export default function AccountPage() {
               <label className="block text-sm font-semibold">E-mail
                 <input required type="email" value={profileForm.email} onChange={(event) => setProfileForm((current) => ({ ...current, email: event.target.value }))} className="mt-2 w-full rounded-xl border border-[#eadbb1] px-4 py-3 outline-none focus:border-[#c69d2f]" />
               </label>
+              <label className="block text-sm font-semibold">WhatsApp com DDD
+                <input type="tel" value={profileForm.whatsappNumber} onChange={(event) => setProfileForm((current) => ({ ...current, whatsappNumber: event.target.value }))} placeholder="+55 21 99999-9999" className="mt-2 w-full rounded-xl border border-[#eadbb1] px-4 py-3 outline-none focus:border-[#c69d2f]" />
+              </label>
+              <label className="flex items-start gap-3 rounded-xl border border-[#eadbb1] p-4 text-sm">
+                <input type="checkbox" checked={profileForm.priceAlertsOptIn} onChange={(event) => setProfileForm((current) => ({ ...current, priceAlertsOptIn: event.target.checked }))} className="mt-1 h-4 w-4 accent-[#8d6f1d]" />
+                <span>Quero receber por e-mail avisos de mudanças de preço nos produtos.</span>
+              </label>
               <button disabled={saving} className="rounded-full bg-[#2d1d1e] px-5 py-3 text-sm font-bold text-white disabled:opacity-60">{saving ? "Salvando..." : "Salvar perfil"}</button>
             </form>
+            <div className="mt-6 border-t border-[#eadbb1] pt-5">
+              <p className="text-sm font-semibold">WhatsApp {session?.whatsappVerified ? "verificado" : "ainda não verificado"}</p>
+              {!session?.whatsappVerified && (
+                <div className="mt-3 flex flex-wrap gap-3">
+                  {!whatsappCodeRequested ? (
+                    <button type="button" onClick={() => void requestWhatsappVerification()} className="rounded-full border border-[#d9c074] px-4 py-2 text-sm font-semibold">Enviar código de verificação</button>
+                  ) : (
+                    <>
+                      <input inputMode="numeric" maxLength={6} value={whatsappCode} onChange={(event) => setWhatsappCode(event.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="Código de 6 dígitos" className="rounded-xl border border-[#eadbb1] px-4 py-2" />
+                      <button type="button" disabled={whatsappCode.length !== 6} onClick={() => void confirmWhatsappVerification()} className="rounded-full bg-[#2d1d1e] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Confirmar código</button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           </section>
         )}
 
@@ -333,14 +462,54 @@ export default function AccountPage() {
                   <input required minLength={2} value={addressForm.neighborhood} onChange={(event) => setAddressForm((current) => ({ ...current, neighborhood: event.target.value }))} className="mt-2 w-full rounded-xl border border-[#eadbb1] px-4 py-3" />
                 </label>
                 <label className="text-sm font-semibold">Cidade
-                  <input required minLength={2} value={addressForm.city} onChange={(event) => setAddressForm((current) => ({ ...current, city: event.target.value }))} className="mt-2 w-full rounded-xl border border-[#eadbb1] px-4 py-3" />
-                </label>
-                <label className="text-sm font-semibold">Estado
-                  <input required minLength={2} maxLength={2} value={addressForm.state} onChange={(event) => setAddressForm((current) => ({ ...current, state: event.target.value.toUpperCase() }))} placeholder="SP" className="mt-2 w-full rounded-xl border border-[#eadbb1] px-4 py-3 uppercase" />
+                  <input required value="Rio de Janeiro" readOnly className="mt-2 w-full cursor-not-allowed rounded-xl border border-[#eadbb1] bg-[#f7f4f0] px-4 py-3" />
                 </label>
                 <label className="text-sm font-semibold">CEP
-                  <input required minLength={5} value={addressForm.postalCode} onChange={(event) => setAddressForm((current) => ({ ...current, postalCode: event.target.value }))} className="mt-2 w-full rounded-xl border border-[#eadbb1] px-4 py-3" />
+                  <input
+                    required
+                    minLength={8}
+                    maxLength={9}
+                    inputMode="numeric"
+                    value={addressForm.postalCode}
+                    onChange={(event) => {
+                      const postalCode = event.target.value.replace(/\D/g, "").slice(0, 8);
+                      setAddressForm((current) => ({ ...current, postalCode: postalCode.replace(/^(\d{5})(\d{3})$/, "$1-$2") }));
+                      setCepStatus("idle");
+                      setCepMessage("");
+                    }}
+                    onBlur={(event) => void validatePostalCode(event.target.value)}
+                    placeholder="00000-000"
+                    className="mt-2 w-full rounded-xl border border-[#eadbb1] px-4 py-3"
+                  />
+                  {cepMessage && (
+                    <span className={`mt-2 block text-xs ${cepStatus === "valid" ? "text-[#355b31]" : cepStatus === "loading" ? "text-[#6a5555]" : "text-[#9b3b32]"}`} role="status">
+                      {cepMessage}
+                    </span>
+                  )}
                 </label>
+                <label className="text-sm font-semibold sm:col-span-2">Mensagem para o destinatário (opcional)
+                  <textarea
+                    maxLength={500}
+                    rows={3}
+                    value={addressForm.recipientMessage ?? ""}
+                    onChange={(event) => setAddressForm((current) => ({ ...current, recipientMessage: event.target.value }))}
+                    placeholder="Escreva uma mensagem para acompanhar o presente..."
+                    className="mt-2 w-full resize-y rounded-xl border border-[#eadbb1] px-4 py-3"
+                  />
+                </label>
+                <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-[#eadbb1] p-4 text-sm sm:col-span-2">
+                  <input
+                    type="checkbox"
+                    checked={addressForm.anonymousGift ?? false}
+                    onChange={(event) => setAddressForm((current) => ({ ...current, anonymousGift: event.target.checked }))}
+                    className="mt-1 h-4 w-4"
+                  />
+                  <span>
+                    <strong className="block">Enviar pedido anonimamente</strong>
+                    <span className="mt-1 block font-normal text-[#6a5555]">Não informar o nome do comprador ao destinatário.</span>
+                  </span>
+                </label>
+                <p className="text-xs text-[#6a5555] sm:col-span-2">Essas preferências serão aplicadas aos pedidos enviados para este endereço.</p>
                 <button disabled={saving} className="rounded-full bg-[#2d1d1e] px-5 py-3 text-sm font-bold text-white disabled:opacity-60 sm:col-span-2">{saving ? "Salvando..." : "Adicionar endereço"}</button>
               </form>
             </div>
@@ -349,7 +518,12 @@ export default function AccountPage() {
               <div className="mt-5 space-y-3">
                 {addresses.length === 0 ? <p className="rounded-2xl bg-[#fff8e5] p-4 text-sm text-[#6a5555]">Nenhum endereço salvo.</p> : addresses.map((address) => (
                   <article key={address.id} className="flex justify-between gap-4 rounded-2xl border border-[#eadbb1] p-4">
-                    <div><strong>{address.label} · {address.recipientName}</strong><p className="mt-1 text-sm text-[#6a5555]">{address.street}, {address.number}{address.complement ? `, ${address.complement}` : ""}<br />{address.neighborhood}, {address.city} - {address.state}<br />CEP {address.postalCode}</p></div>
+                    <div>
+                      <strong>{address.label} · {address.recipientName}</strong>
+                      <p className="mt-1 text-sm text-[#6a5555]">{address.street}, {address.number}{address.complement ? `, ${address.complement}` : ""}<br />{address.neighborhood}, {address.city}<br />CEP {address.postalCode}</p>
+                      {address.recipientMessage && <p className="mt-2 text-sm text-[#6a5555]"><strong>Mensagem:</strong> {address.recipientMessage}</p>}
+                      {address.anonymousGift && <p className="mt-1 text-xs font-semibold text-[#8d6f1d]">Pedido anônimo</p>}
+                    </div>
                     <button type="button" onClick={() => removeAddress(address.id)} className="shrink-0 text-sm font-semibold text-[#9b3b32]">Remover</button>
                   </article>
                 ))}

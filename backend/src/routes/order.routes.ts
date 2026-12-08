@@ -1,36 +1,72 @@
 import { Router } from "express";
+import { Prisma } from "../../generated/prisma/index.js";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { requireAdmin, requireAuth, type AuthenticatedRequest } from "../middlewares/auth.middleware.js";
-import { calculateShipping, formatAddress } from "../utils/shipping.js";
+import { calculateShipping, findDeliveryExclusion } from "../utils/shipping.js";
 import { getRouteId } from "../utils/route-param.js";
+import { defaultStorefront, parseStorefrontSettings } from "../utils/storefront-settings.js";
+import { enqueueOrderConfirmation } from "../services/notification.service.js";
 
 const router = Router();
-type ProductRecord = { id: string; name: string; price: unknown; stock: number };
+type ProductRecord = { id: string; name: string; price: Prisma.Decimal; stock: number };
 
 const orderSchema = z.object({
   items: z.array(z.object({ productId: z.string().min(1), quantity: z.coerce.number().int().min(1) })).min(1),
   customerName: z.string().min(2),
-  customerEmail: z.email(),
+  customerEmail: z.email().transform((email) => email.trim().toLowerCase()),
   phone: z.string().min(8),
-  address: z.string().min(3),
-  addressNumber: z.string().min(1),
-  neighborhood: z.string().min(2),
-  city: z.string().min(2),
-  state: z.string().length(2).default("RJ"),
-  postalCode: z.string().min(5),
+  fulfillmentMethod: z.enum(["DELIVERY", "PICKUP"]).default("DELIVERY"),
+  address: z.string().min(3).optional(),
+  addressNumber: z.string().min(1).optional(),
+  neighborhood: z.string().min(2).optional(),
+  city: z.string().trim().refine((city) => city.toLocaleLowerCase("pt-BR") === "rio de janeiro", {
+    message: "Atendemos somente endereços na cidade do Rio de Janeiro.",
+  }).transform(() => "Rio de Janeiro").optional(),
+  state: z.literal("RJ").default("RJ"),
+  postalCode: z.string().min(5).optional(),
   deliveryDate: z.string().optional(),
-  paymentMethod: z.enum(["PIX", "CARD", "BOLETO"]),
+  paymentMethod: z.enum(["PIX", "WHATSAPP", "PAYMENT_LINK"]),
   addressId: z.string().optional(),
 });
 
 const orderInclude = { items: true, user: { select: { id: true, name: true, email: true } } } as const;
 
+function isOnlineOrderingOpen() {
+  const hour = Number(new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Sao_Paulo",
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date()));
+  return hour >= 8 && hour < 17;
+}
+
 router.post("/", requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
+    if (!isOnlineOrderingOpen()) {
+      return res.status(403).json({ message: "Os pedidos online são recebidos das 8h às 17h, horário de Brasília. A loja física funciona 24 horas." });
+    }
     const data = orderSchema.parse(req.body);
-    const savedAddress = data.addressId ? await prisma.address.findFirst({ where: { id: data.addressId, userId: req.user!.id } }) : null;
-    if (data.addressId && !savedAddress) return res.status(404).json({ message: "Endereço não encontrado." });
+    const storefrontRecord = await prisma.storeSettings.findUnique({ where: { id: "store" } });
+    const settings = storefrontRecord ? parseStorefrontSettings(storefrontRecord.content) : defaultStorefront;
+    let savedAddress = null;
+    if (data.fulfillmentMethod === "DELIVERY") {
+      if (!data.address || !data.addressNumber || !data.neighborhood || !data.city || !data.postalCode) {
+        return res.status(422).json({ message: "Preencha rua, número, bairro, cidade e CEP para receber por entrega." });
+      }
+      const userAddresses = await prisma.address.findMany({ where: { userId: req.user!.id } });
+      const normalizeAddressPart = (value: string) => value.trim().replace(/\s+/g, " ").toLocaleLowerCase("pt-BR");
+      savedAddress = data.addressId
+        ? userAddresses.find((address) => address.id === data.addressId) ?? null
+        : userAddresses.find((address) =>
+          normalizeAddressPart(address.street) === normalizeAddressPart(data.address!)
+          && normalizeAddressPart(address.number) === normalizeAddressPart(data.addressNumber!)
+          && normalizeAddressPart(address.neighborhood) === normalizeAddressPart(data.neighborhood!)
+          && normalizeAddressPart(address.city) === normalizeAddressPart(data.city!)
+          && address.postalCode.replace(/\D/g, "") === data.postalCode!.replace(/\D/g, "")
+        ) ?? null;
+      if (data.addressId && !savedAddress) return res.status(404).json({ message: "Endereço não encontrado." });
+    }
     const productIds = data.items.map((item) => item.productId);
     const products = await prisma.product.findMany({ where: { id: { in: productIds } } }) as ProductRecord[];
 
@@ -46,33 +82,56 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res, next) => {
     });
 
     const subtotal = lineItems.reduce((sum, item) => sum + Number(item.product.price) * item.quantity, 0);
-    const shippingAddress = {
-      street: savedAddress?.street ?? data.address,
-      number: savedAddress?.number ?? data.addressNumber,
-      complement: savedAddress?.complement,
-      neighborhood: savedAddress?.neighborhood ?? data.neighborhood,
-      city: savedAddress?.city ?? data.city,
-      state: savedAddress?.state ?? data.state,
-      postalCode: savedAddress?.postalCode ?? data.postalCode,
-    };
-    const shipping = await calculateShipping(formatAddress(shippingAddress), shippingAddress.neighborhood);
-    const deliveryFee = shipping.fee;
-    const order = await prisma.$transaction(async (transaction: any) => {
+    const shippingAddress = data.fulfillmentMethod === "PICKUP"
+      ? {
+        street: `${settings.storeAddress}${settings.storeAddressReference ? ` (${settings.storeAddressReference})` : ""}`,
+        number: "Loja física",
+        complement: null,
+        neighborhood: "Tijuca",
+        city: "Rio de Janeiro",
+        state: "RJ",
+        postalCode: "20540092",
+      }
+      : {
+        street: savedAddress?.street ?? data.address!,
+        number: savedAddress?.number ?? data.addressNumber!,
+        complement: savedAddress?.complement,
+        neighborhood: savedAddress?.neighborhood ?? data.neighborhood!,
+        city: savedAddress?.city ?? data.city!,
+        state: savedAddress?.state ?? data.state,
+        postalCode: savedAddress?.postalCode ?? data.postalCode!,
+      };
+    let deliveryFee = 0;
+    if (data.fulfillmentMethod === "DELIVERY") {
+      const exclusion = await findDeliveryExclusion(shippingAddress.neighborhood, shippingAddress.street);
+      if (exclusion) {
+        return res.status(422).json({ message: `Não realizamos entregas para ${exclusion.location}. Escolha a retirada na loja ou fale com a equipe.` });
+      }
+      const shipping = await calculateShipping(shippingAddress.neighborhood, shippingAddress.street);
+      if (!shipping) {
+        return res.status(422).json({ message: "Ainda não há taxa cadastrada para este bairro ou rua. Fale com a loja para confirmar a entrega." });
+      }
+      deliveryFee = shipping.fee;
+    }
+    const order = await prisma.$transaction(async (transaction) => {
       for (const item of lineItems) {
         await transaction.product.update({ where: { id: item.product.id }, data: { stock: { decrement: item.quantity } } });
       }
-      return transaction.order.create({
+      const createdOrder = await transaction.order.create({
         data: {
           userId: req.user!.id,
           customerName: data.customerName,
           customerEmail: data.customerEmail,
           phone: data.phone,
-          address: data.address,
-          addressNumber: data.addressNumber,
-          neighborhood: data.neighborhood,
-          city: data.city,
-          postalCode: data.postalCode,
+          fulfillmentMethod: data.fulfillmentMethod,
+          address: shippingAddress.street,
+          addressNumber: shippingAddress.number,
+          neighborhood: shippingAddress.neighborhood,
+          city: shippingAddress.city,
+          postalCode: shippingAddress.postalCode,
           paymentMethod: data.paymentMethod,
+          recipientMessage: data.fulfillmentMethod === "DELIVERY" ? savedAddress?.recipientMessage ?? null : null,
+          anonymousGift: data.fulfillmentMethod === "DELIVERY" ? savedAddress?.anonymousGift ?? false : false,
           deliveryDate: data.deliveryDate ? new Date(`${data.deliveryDate}T12:00:00`) : null,
           subtotal,
           deliveryFee,
@@ -81,6 +140,8 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res, next) => {
         },
         include: orderInclude,
       });
+      await enqueueOrderConfirmation(transaction, createdOrder);
+      return createdOrder;
     });
 
     return res.status(201).json(order);

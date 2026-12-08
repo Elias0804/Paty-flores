@@ -27,6 +27,39 @@ body {
   box-sizing: border-box;
 }
 
+.storefront {
+  --store-background: #f7f4f0;
+  --store-primary: #2d1d1e;
+  --store-accent: #e0b63b;
+  --store-accent-soft: #f3d77d;
+}
+
+.storefront [class*="bg-[#f7f4f0]"] {
+  background-color: var(--store-background) !important;
+}
+
+.storefront [class*="bg-[#2d1d1e]"] {
+  background-color: var(--store-primary) !important;
+}
+
+.storefront [class*="text-[#2d1d1e]"],
+.storefront [class*="text-[#241819]"],
+.storefront [class*="text-[#201617]"] {
+  color: var(--store-primary) !important;
+}
+
+.storefront [class*="bg-[#e0b63b]"] {
+  background-color: var(--store-accent) !important;
+}
+
+.storefront [class*="bg-[#f3d77d]"] {
+  background-color: var(--store-accent-soft) !important;
+}
+
+.storefront [class*="text-[#c79f31]"] {
+  color: var(--store-accent) !important;
+}
+
 a {
   text-decoration: none;
 }

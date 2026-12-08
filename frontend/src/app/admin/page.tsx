@@ -4,6 +4,7 @@ import { FormEvent, startTransition, useEffect, useMemo, useState } from "react"
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { API_URL } from "../../lib/store";
+import { DEFAULT_STOREFRONT_SETTINGS, type StorefrontSettings } from "../../lib/storefront";
 
 type Product = {
   id?: string;
@@ -25,10 +26,14 @@ type UserSession = {
 type AdminOrder = {
   id: string;
   status: string;
+  fulfillmentMethod?: "DELIVERY" | "PICKUP";
+  paymentMethod?: string;
   total: number | string;
   createdAt: string;
   customerName: string;
   customerEmail: string;
+  recipientMessage?: string | null;
+  anonymousGift?: boolean;
   items: { id: string; name: string; quantity: number }[];
 };
 
@@ -36,6 +41,9 @@ type AdminCustomer = {
   id: string;
   name: string;
   email: string;
+  whatsappNumber: string | null;
+  whatsappVerified: boolean;
+  priceAlertsOptIn: boolean;
   createdAt: string;
   _count: { orders: number };
 };
@@ -43,13 +51,98 @@ type AdminCustomer = {
 type Category = {
   id: string;
   name: string;
+  imageUrl?: string | null;
+};
+
+type WhatsAppCatalogStatus = {
+  configured: boolean;
+  missing: string[];
+};
+
+type NotificationStatus = {
+  configuration: {
+    email: { configured: boolean; missing: string[] };
+    whatsapp: { configured: boolean; missing: string[] };
+  };
+  pending: number;
+  failed: number;
+  latestFailures: { id: string; channel: string; template: string; lastError: string | null; createdAt: string }[];
 };
 
 type DeliveryRate = {
   id: string;
-  neighborhood: string;
+  location: string;
+  matchType: "NEIGHBORHOOD" | "STREET";
   fee: number | string;
 };
+
+type DeliveryExclusion = {
+  id: string;
+  location: string;
+  matchType: "NEIGHBORHOOD" | "STREET";
+};
+
+const storefrontFieldGroups: {
+  title: string;
+  fields: { key: Exclude<keyof StorefrontSettings, "careTips" | "colors">; label: string; multiline?: boolean }[];
+}[] = [
+  {
+    title: "Marca e destaque principal",
+    fields: [
+      { key: "announcement", label: "Aviso no topo (opcional)" },
+      { key: "brandName", label: "Nome da loja" },
+      { key: "brandDescription", label: "Descrição da marca" },
+      { key: "heroEyebrow", label: "Identificação acima do título" },
+      { key: "heroTitle", label: "Título principal" },
+      { key: "heroHighlight", label: "Destaque do título" },
+      { key: "heroDescription", label: "Texto principal", multiline: true },
+      { key: "heroImageUrl", label: "Imagem principal (URL ou caminho)" },
+      { key: "heroPrimaryButton", label: "Botão principal" },
+      { key: "heroSecondaryButton", label: "Botão secundário" },
+    ],
+  },
+  {
+    title: "Vitrine e informações",
+    fields: [
+      { key: "deliveryFeatureLabel", label: "Título do cartão de entrega" },
+      { key: "deliveryFeatureValue", label: "Texto do cartão de entrega" },
+      { key: "paymentFeatureLabel", label: "Título do cartão de pagamento" },
+      { key: "paymentFeatureValue", label: "Texto do cartão de pagamento" },
+      { key: "supportFeatureLabel", label: "Título do cartão de atendimento" },
+      { key: "supportFeatureValue", label: "Texto do cartão de atendimento" },
+      { key: "categoryEyebrow", label: "Identificação da seção de categorias" },
+      { key: "categoryTitle", label: "Título da seção de categorias" },
+      { key: "productsEyebrow", label: "Identificação dos produtos" },
+      { key: "productsTitle", label: "Título dos produtos" },
+      { key: "careEyebrow", label: "Identificação da seção de cuidados" },
+      { key: "careTitle", label: "Título da seção de cuidados" },
+    ],
+  },
+  {
+    title: "Contato, retirada e pagamento",
+    fields: [
+      { key: "whatsappPhone", label: "WhatsApp comercial (ex.: +55 21 99999-9999)" },
+      { key: "storeAddress", label: "Endereço da loja" },
+      { key: "storeAddressReference", label: "Referência do endereço" },
+      { key: "companyCnpj", label: "CNPJ" },
+      { key: "mapsUrl", label: "Link do mapa" },
+      { key: "storeHours", label: "Horário da loja física" },
+      { key: "pixKey", label: "Chave Pix" },
+      { key: "paymentLink", label: "Link de pagamento" },
+    ],
+  },
+  {
+    title: "Conta, carrinho e rodapé",
+    fields: [
+      { key: "accountEyebrow", label: "Identificação da área da conta" },
+      { key: "accountTitle", label: "Título padrão da conta" },
+      { key: "cartEyebrow", label: "Identificação do carrinho" },
+      { key: "cartTitle", label: "Título do resumo do pedido" },
+      { key: "paymentTitle", label: "Título das formas de pagamento" },
+      { key: "footerText", label: "Texto do rodapé" },
+    ],
+  },
+];
 
 const EMPTY_PRODUCT: Product = {
   name: "",
@@ -60,6 +153,41 @@ const EMPTY_PRODUCT: Product = {
   imageUrl: "",
 };
 
+async function optimizeImageFile(file: File) {
+  if (!file.type.startsWith("image/")) {
+    throw new Error("Escolha um arquivo de imagem.");
+  }
+  if (file.size > 12 * 1024 * 1024) {
+    throw new Error("A foto deve ter no máximo 12 MB.");
+  }
+
+  const source = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === "string"
+      ? resolve(reader.result)
+      : reject(new Error("Não foi possível ler a imagem."));
+    reader.onerror = () => reject(new Error("Não foi possível ler a imagem."));
+    reader.readAsDataURL(file);
+  });
+
+  const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const loadedImage = new Image();
+    loadedImage.onload = () => resolve(loadedImage);
+    loadedImage.onerror = () => reject(new Error("O arquivo não contém uma imagem válida."));
+    loadedImage.src = source;
+  });
+
+  const maxSize = 1400;
+  const scale = Math.min(1, maxSize / Math.max(image.naturalWidth, image.naturalHeight));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Não foi possível processar a imagem.");
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/jpeg", 0.82);
+}
+
 export default function AdminPage() {
   const router = useRouter();
   const [session, setSession] = useState<UserSession | null>(null);
@@ -68,17 +196,23 @@ export default function AdminPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [deliveryRates, setDeliveryRates] = useState<DeliveryRate[]>([]);
+  const [deliveryExclusions, setDeliveryExclusions] = useState<DeliveryExclusion[]>([]);
+  const [storefrontSettings, setStorefrontSettings] = useState<StorefrontSettings>(DEFAULT_STOREFRONT_SETTINGS);
+  const [whatsappCatalogStatus, setWhatsappCatalogStatus] = useState<WhatsAppCatalogStatus>({ configured: false, missing: [] });
+  const [notificationStatus, setNotificationStatus] = useState<NotificationStatus | null>(null);
+  const [syncingWhatsAppCatalog, setSyncingWhatsAppCatalog] = useState(false);
   const [categoryName, setCategoryName] = useState("");
   const [categorySearch, setCategorySearch] = useState("");
   const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
-  const [deliveryRateForm, setDeliveryRateForm] = useState({ neighborhood: "", fee: "" });
+  const [deliveryRateForm, setDeliveryRateForm] = useState({ location: "", matchType: "NEIGHBORHOOD" as DeliveryRate["matchType"], fee: "" });
   const [editingDeliveryRateId, setEditingDeliveryRateId] = useState<string | null>(null);
+  const [deliveryExclusionForm, setDeliveryExclusionForm] = useState({ location: "", matchType: "NEIGHBORHOOD" as DeliveryExclusion["matchType"] });
   const [orders, setOrders] = useState<AdminOrder[]>([]);
   const [customers, setCustomers] = useState<AdminCustomer[]>([]);
   const [form, setForm] = useState<Product>(EMPTY_PRODUCT);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [loginData, setLoginData] = useState({ email: "admin@patyflores.com", password: "admin123" });
-  const [registerData, setRegisterData] = useState({ name: "", email: "", password: "" });
+  const [registerData, setRegisterData] = useState({ name: "", email: "", password: "", whatsappNumber: "", priceAlertsOptIn: false });
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [showPassword, setShowPassword] = useState(false);
   const [status, setStatus] = useState<string>("");
@@ -183,10 +317,95 @@ export default function AdminPage() {
         headers: { Authorization: `Bearer ${currentToken}` },
       });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.message || "Não foi possível carregar as taxas por bairro.");
+      if (!response.ok) throw new Error(result.message || "Não foi possível carregar as taxas de entrega.");
       setDeliveryRates(result);
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Não foi possível carregar as taxas por bairro.");
+      setStatus(error instanceof Error ? error.message : "Não foi possível carregar as taxas de entrega.");
+    }
+  }
+
+  async function fetchDeliveryExclusions(currentToken: string) {
+    try {
+      const response = await fetch(`${API_URL}/api/shipping/exclusions`, {
+        headers: { Authorization: `Bearer ${currentToken}` },
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Não foi possível carregar os locais sem entrega.");
+      setDeliveryExclusions(result);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Não foi possível carregar os locais sem entrega.");
+    }
+  }
+
+  async function fetchStorefrontSettings() {
+    try {
+      const response = await fetch(`${API_URL}/api/storefront`);
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Não foi possível carregar o conteúdo da página principal.");
+      setStorefrontSettings(result);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Não foi possível carregar o conteúdo da página principal.");
+    }
+  }
+
+  async function fetchWhatsAppCatalogStatus(currentToken: string) {
+    try {
+      const response = await fetch(`${API_URL}/api/whatsapp/catalog/status`, {
+        headers: { Authorization: `Bearer ${currentToken}` },
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Não foi possível verificar a conexão do catálogo WhatsApp.");
+      setWhatsappCatalogStatus(result);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Não foi possível verificar a conexão do catálogo WhatsApp.");
+    }
+  }
+
+  async function fetchNotificationStatus(currentToken: string) {
+    try {
+      const response = await fetch(`${API_URL}/api/notifications/status`, {
+        headers: { Authorization: `Bearer ${currentToken}` },
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Não foi possível carregar o estado das notificações.");
+      setNotificationStatus(result);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Não foi possível carregar o estado das notificações.");
+    }
+  }
+
+  async function handleRetryNotification(id: string) {
+    if (!token) return;
+    try {
+      const response = await fetch(`${API_URL}/api/notifications/${id}/retry`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Não foi possível reenfileirar a notificação.");
+      await fetchNotificationStatus(token);
+      setStatus(result.message);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Não foi possível reenfileirar a notificação.");
+    }
+  }
+
+  async function handleSyncWhatsAppCatalog() {
+    if (!token || syncingWhatsAppCatalog) return;
+    setSyncingWhatsAppCatalog(true);
+    try {
+      const response = await fetch(`${API_URL}/api/whatsapp/catalog/sync`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Não foi possível sincronizar o catálogo WhatsApp.");
+      await Promise.all([fetchProducts(token), fetchCategories()]);
+      setStatus(`Catálogo sincronizado: ${result.imported} novos, ${result.updated} atualizados (${result.total} no catálogo). Produtos novos ficam sem estoque até você cadastrá-lo.`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Não foi possível sincronizar o catálogo WhatsApp.");
+    } finally {
+      setSyncingWhatsAppCatalog(false);
     }
   }
 
@@ -215,7 +434,11 @@ export default function AdminPage() {
       fetchProducts(token);
       fetchCategories();
       fetchDeliveryRates(token);
+      fetchDeliveryExclusions(token);
+      fetchStorefrontSettings();
+      fetchWhatsAppCatalogStatus(token);
       if (session.role === "ADMIN") {
+        fetchNotificationStatus(token);
         fetchOrders(token);
         fetchCustomers(token);
       }
@@ -286,7 +509,7 @@ export default function AdminPage() {
       }
 
       setStatus(`Cliente cadastrado com sucesso. Agora faça login.`);
-      setRegisterData({ name: "", email: "", password: "" });
+      setRegisterData({ name: "", email: "", password: "", whatsappNumber: "", priceAlertsOptIn: false });
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Erro ao cadastrar cliente.");
     } finally {
@@ -350,10 +573,10 @@ export default function AdminPage() {
     event.preventDefault();
     if (!token) return;
 
-    const neighborhood = deliveryRateForm.neighborhood.trim();
+    const location = deliveryRateForm.location.trim();
     const fee = Number(deliveryRateForm.fee.replace(",", "."));
-    if (neighborhood.length < 2 || !Number.isFinite(fee) || fee < 0) {
-      setStatus("Informe um bairro válido e uma taxa igual ou maior que zero.");
+    if (location.length < 2 || !Number.isFinite(fee) || fee < 0) {
+      setStatus("Informe um bairro ou rua válido e uma taxa igual ou maior que zero.");
       return;
     }
 
@@ -366,7 +589,7 @@ export default function AdminPage() {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({ neighborhood, fee }),
+          body: JSON.stringify({ location, matchType: deliveryRateForm.matchType, fee }),
         },
       );
       const result = await response.json();
@@ -376,9 +599,9 @@ export default function AdminPage() {
         const next = editingDeliveryRateId
           ? current.map((rate) => rate.id === editingDeliveryRateId ? result : rate)
           : [...current, result];
-        return next.sort((a, b) => a.neighborhood.localeCompare(b.neighborhood));
+        return next.sort((a, b) => a.matchType.localeCompare(b.matchType) || a.location.localeCompare(b.location));
       });
-      setDeliveryRateForm({ neighborhood: "", fee: "" });
+      setDeliveryRateForm({ location: "", matchType: "NEIGHBORHOOD", fee: "" });
       setEditingDeliveryRateId(null);
       setStatus(editingDeliveryRateId ? "Taxa de entrega atualizada." : "Taxa de entrega cadastrada.");
     } catch (error) {
@@ -387,7 +610,7 @@ export default function AdminPage() {
   }
 
   async function handleDeleteDeliveryRate(rate: DeliveryRate) {
-    if (!token || !window.confirm(`Excluir a taxa de entrega de ${rate.neighborhood}?`)) return;
+    if (!token || !window.confirm(`Excluir a taxa de entrega de ${rate.location}?`)) return;
 
     try {
       const response = await fetch(`${API_URL}/api/shipping/rates/${rate.id}`, {
@@ -401,11 +624,66 @@ export default function AdminPage() {
       setDeliveryRates((current) => current.filter((item) => item.id !== rate.id));
       if (editingDeliveryRateId === rate.id) {
         setEditingDeliveryRateId(null);
-        setDeliveryRateForm({ neighborhood: "", fee: "" });
+        setDeliveryRateForm({ location: "", matchType: "NEIGHBORHOOD", fee: "" });
       }
-      setStatus(`Taxa de ${rate.neighborhood} removida.`);
+      setStatus(`Taxa de ${rate.location} removida.`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Não foi possível excluir a taxa.");
+    }
+  }
+
+  async function handleAddDeliveryExclusion(event: FormEvent) {
+    event.preventDefault();
+    if (!token) return;
+    try {
+      const response = await fetch(`${API_URL}/api/shipping/exclusions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(deliveryExclusionForm),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Não foi possível cadastrar o local.");
+      setDeliveryExclusions((current) => [...current, result].sort((a, b) => a.matchType.localeCompare(b.matchType) || a.location.localeCompare(b.location)));
+      setDeliveryExclusionForm({ location: "", matchType: "NEIGHBORHOOD" });
+      setStatus("Local sem entrega cadastrado.");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Não foi possível cadastrar o local.");
+    }
+  }
+
+  async function handleDeleteDeliveryExclusion(exclusion: DeliveryExclusion) {
+    if (!token || !window.confirm(`Remover ${exclusion.location} da lista de locais sem entrega?`)) return;
+    try {
+      const response = await fetch(`${API_URL}/api/shipping/exclusions/${exclusion.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) {
+        const result = await response.json();
+        throw new Error(result.message || "Não foi possível remover o local.");
+      }
+      setDeliveryExclusions((current) => current.filter((item) => item.id !== exclusion.id));
+      setStatus(`${exclusion.location} removido da lista.`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Não foi possível remover o local.");
+    }
+  }
+
+  async function handleSaveStorefront(event: FormEvent) {
+    event.preventDefault();
+    if (!token) return;
+    try {
+      const response = await fetch(`${API_URL}/api/storefront`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(storefrontSettings),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Não foi possível salvar as alterações da página principal.");
+      setStorefrontSettings(result);
+      setStatus("Conteúdo e aparência da página principal atualizados.");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Não foi possível salvar as alterações da página principal.");
     }
   }
 
@@ -491,31 +769,48 @@ export default function AdminPage() {
 
   async function handleImageChange(file: File | undefined) {
     if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      setStatus("Escolha um arquivo de imagem.");
-      return;
+    try {
+      const imageUrl = await optimizeImageFile(file);
+      setForm((current) => ({ ...current, imageUrl }));
+      setStatus("Imagem pronta para o produto.");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Não foi possível processar a imagem.");
     }
-    if (file.size > 12 * 1024 * 1024) {
-      setStatus("A foto deve ter no máximo 12 MB.");
-      return;
-    }
+  }
 
-    const image = new Image();
-    const reader = new FileReader();
-    reader.onload = () => {
-      image.src = String(reader.result);
-      image.onload = () => {
-        const maxSize = 1400;
-        const scale = Math.min(1, maxSize / Math.max(image.naturalWidth, image.naturalHeight));
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-        canvas.getContext("2d")?.drawImage(image, 0, 0, canvas.width, canvas.height);
-        setForm((current) => ({ ...current, imageUrl: canvas.toDataURL("image/jpeg", 0.82) }));
-        setStatus("Imagem pronta para o produto.");
-      };
-    };
-    reader.readAsDataURL(file);
+  async function handleCategoryImageChange(category: Category, file: File | undefined) {
+    if (!file || !token) return;
+    try {
+      const imageUrl = await optimizeImageFile(file);
+      const response = await fetch(`${API_URL}/api/categories/image`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ name: category.name, imageUrl }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || `Não foi possível atualizar a imagem de ${category.name}.`);
+      setCategories((current) => current.map((item) => item.name === category.name ? result : item));
+      setStatus(`Imagem da categoria "${category.name}" atualizada.`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : `Não foi possível atualizar a imagem de ${category.name}.`);
+    }
+  }
+
+  async function handleClearCategoryImage(category: Category) {
+    if (!token) return;
+    try {
+      const response = await fetch(`${API_URL}/api/categories/image`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ name: category.name, imageUrl: null }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || `Não foi possível remover a imagem de ${category.name}.`);
+      setCategories((current) => current.map((item) => item.name === category.name ? result : item));
+      setStatus(`Imagem da categoria "${category.name}" removida.`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : `Não foi possível remover a imagem de ${category.name}.`);
+    }
   }
 
   function handleEdit(product: Product) {
@@ -694,11 +989,19 @@ export default function AdminPage() {
                       <input required autoComplete="email" value={registerData.email} onChange={(e) => setRegisterData((current) => ({ ...current, email: e.target.value }))} className="mt-2 w-full rounded-2xl border border-[#eadbb1] bg-[#fffdf8] px-4 py-3.5 outline-none transition focus:border-[#c69d2f] focus:ring-4 focus:ring-[#f5e7aa]" type="email" placeholder="voce@email.com" />
                     </label>
                     <label className="block text-sm font-semibold text-[#4c3b3d]">
+                      WhatsApp com DDD
+                      <input required autoComplete="tel" value={registerData.whatsappNumber} onChange={(e) => setRegisterData((current) => ({ ...current, whatsappNumber: e.target.value }))} className="mt-2 w-full rounded-2xl border border-[#eadbb1] bg-[#fffdf8] px-4 py-3.5 outline-none transition focus:border-[#c69d2f] focus:ring-4 focus:ring-[#f5e7aa]" type="tel" placeholder="+55 21 99999-9999" />
+                    </label>
+                    <label className="block text-sm font-semibold text-[#4c3b3d]">
                       Crie uma senha
                       <span className="relative mt-2 block">
                         <input required minLength={6} autoComplete="new-password" value={registerData.password} onChange={(e) => setRegisterData((current) => ({ ...current, password: e.target.value }))} className="w-full rounded-2xl border border-[#eadbb1] bg-[#fffdf8] px-4 py-3.5 pr-20 outline-none transition focus:border-[#c69d2f] focus:ring-4 focus:ring-[#f5e7aa]" type={showPassword ? "text" : "password"} placeholder="Mínimo de 6 caracteres" />
                         <button type="button" onClick={() => setShowPassword((current) => !current)} className="absolute right-3 top-1/2 -translate-y-1/2 px-2 text-xs font-semibold text-[#8d6f1d]">{showPassword ? "Ocultar" : "Mostrar"}</button>
                       </span>
+                    </label>
+                    <label className="flex items-start gap-3 rounded-xl border border-[#eadbb1] p-4 text-sm">
+                      <input type="checkbox" checked={registerData.priceAlertsOptIn} onChange={(event) => setRegisterData((current) => ({ ...current, priceAlertsOptIn: event.target.checked }))} className="mt-1 h-4 w-4 accent-[#8d6f1d]" />
+                      <span>Autoriza avisos por e-mail quando houver mudanças de preço.</span>
                     </label>
                   </div>
 
@@ -731,6 +1034,32 @@ export default function AdminPage() {
         {isAdmin && (
           <>
           <section className="rounded-[28px] border border-[#ebd8a2] bg-white p-6 shadow-sm">
+            <p className="text-sm font-bold uppercase tracking-[0.22em] text-[#8d6f1d]">Notificações automáticas</p>
+            <h2 className="mt-2 text-2xl font-semibold">E-mail e verificação do WhatsApp</h2>
+            {notificationStatus ? (
+              <>
+                <div className="mt-4 grid gap-3 sm:grid-cols-3">
+                  <p className="rounded-2xl bg-[#fffdf8] p-4 text-sm"><strong>E-mail SMTP:</strong> {notificationStatus.configuration.email.configured ? "configurado" : "pendente"}</p>
+                  <p className="rounded-2xl bg-[#fffdf8] p-4 text-sm"><strong>WhatsApp Business:</strong> {notificationStatus.configuration.whatsapp.configured ? "configurado" : "pendente"}</p>
+                  <p className="rounded-2xl bg-[#fffdf8] p-4 text-sm"><strong>Fila:</strong> {notificationStatus.pending} pendentes · {notificationStatus.failed} falhas</p>
+                </div>
+                {!notificationStatus.configuration.email.configured && <p className="mt-3 text-sm text-[#806b6b]">Configure no servidor: {notificationStatus.configuration.email.missing.join(", ")}.</p>}
+                {!notificationStatus.configuration.whatsapp.configured && <p className="mt-2 text-sm text-[#806b6b]">Para códigos no WhatsApp: {notificationStatus.configuration.whatsapp.missing.join(", ")}.</p>}
+                {notificationStatus.failed > 0 && (
+                  <div className="mt-4 rounded-2xl bg-[#fff3f0] p-4">
+                    <p className="font-semibold text-[#8b3830]">Últimas falhas de envio</p>
+                    {notificationStatus.latestFailures.map((failure) => (
+                      <div key={failure.id} className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6a5555]">
+                        <span>{failure.channel} · {failure.template}: {failure.lastError}</span>
+                        <button type="button" onClick={() => void handleRetryNotification(failure.id)} className="rounded-full border border-[#d9c074] px-3 py-1 font-semibold">Tentar novamente</button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : <p className="mt-3 text-sm text-[#806b6b]">Carregando configuração...</p>}
+          </section>
+          <section className="rounded-[28px] border border-[#ebd8a2] bg-white p-6 shadow-sm">
             <div className="mb-5 flex items-center justify-between gap-4">
               <div>
                 <p className="text-sm font-bold uppercase tracking-[0.22em] text-[#8d6f1d]">Pedidos recentes</p>
@@ -741,7 +1070,11 @@ export default function AdminPage() {
             <div className="space-y-3">
               {orders.length === 0 ? <p className="rounded-2xl bg-[#fffdf8] p-4 text-sm text-[#806b6b]">Ainda não existem pedidos registrados.</p> : orders.map((order) => (
                 <div key={order.id} className="flex flex-col gap-3 rounded-2xl border border-[#eadbb1] p-4 md:flex-row md:items-center md:justify-between">
-                  <div><p className="text-xs font-bold uppercase tracking-[0.16em] text-[#8d6f1d]">#{order.id.slice(-8)} · {order.customerName}</p><p className="mt-1 text-sm text-[#806b6b]">{order.customerEmail} · {order.items.reduce((total, item) => total + item.quantity, 0)} itens · R$ {Number(order.total).toFixed(2).replace(".", ",")}</p></div>
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#8d6f1d]">#{order.id.slice(-8)} · {order.anonymousGift ? "Presente anônimo" : order.customerName}</p>
+                    <p className="mt-1 text-sm text-[#806b6b]">{order.customerEmail} · {order.items.reduce((total, item) => total + item.quantity, 0)} itens · R$ {Number(order.total).toFixed(2).replace(".", ",")} · {order.fulfillmentMethod === "PICKUP" ? "retirada" : "entrega"} · {order.paymentMethod ?? "pagamento pendente"}</p>
+                    {order.recipientMessage && <p className="mt-2 max-w-xl rounded-xl bg-[#fff8e5] px-3 py-2 text-xs text-[#806b6b]"><strong>Mensagem:</strong> {order.recipientMessage}</p>}
+                  </div>
                   <select value={order.status} onChange={(event) => updateOrderStatus(order.id, event.target.value)} className="rounded-xl border border-[#eadbb1] bg-[#fffdf8] px-3 py-2 text-sm font-semibold"><option value="PENDING">Recebido</option><option value="CONFIRMED">Confirmado</option><option value="PREPARING">Em preparo</option><option value="OUT_FOR_DELIVERY">A caminho</option><option value="DELIVERED">Entregue</option><option value="CANCELLED">Cancelado</option></select>
                 </div>
               ))}
@@ -786,6 +1119,8 @@ export default function AdminPage() {
                     <div className="min-w-0">
                       <p className="truncate font-semibold">{customer.name}</p>
                       <p className="truncate text-sm text-[#806b6b]">{customer.email}</p>
+                      <p className="truncate text-xs text-[#806b6b]">WhatsApp: {customer.whatsappNumber || "não cadastrado"}{customer.whatsappVerified ? " · verificado" : ""}</p>
+                      {customer.priceAlertsOptIn && <p className="text-xs font-semibold text-[#355b31]">Aceita alertas de preço por e-mail</p>}
                       <p className="mt-1 text-xs text-[#a47a16]">Cadastro em {new Date(customer.createdAt).toLocaleDateString("pt-BR")}</p>
                     </div>
                     <span className="shrink-0 text-xs font-semibold text-[#806b6b]">{customer._count.orders} pedidos</span>
@@ -813,51 +1148,243 @@ export default function AdminPage() {
                 </button>
               </form>
             </div>
-            <div className="mt-5 flex flex-wrap gap-2">
+            <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {categories.length === 0 ? (
                 <p className="rounded-2xl bg-[#fffdf8] px-4 py-3 text-sm text-[#806b6b]">Nenhuma categoria criada.</p>
               ) : categories.map((category) => (
-                <div key={category.id} className="flex items-center gap-1 rounded-full border border-[#eadbb1] bg-[#fffdf8] pl-4 pr-1 py-1">
-                  <span className="text-sm font-semibold">{category.name}</span>
-                  {category.id.startsWith("existing-") ? null : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => handleRenameCategory(category)}
-                        className="rounded-full px-2 py-1 text-xs font-semibold text-[#8d6f1d]"
-                      >
-                        Renomear
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteCategory(category)}
-                        className="rounded-full px-2 py-1 text-xs font-semibold text-[#b13d3d]"
-                      >
-                        Excluir
-                      </button>
-                    </>
+                <div key={category.id} className="overflow-hidden rounded-2xl border border-[#eadbb1] bg-[#fffdf8]">
+                  {category.imageUrl ? (
+                    <img src={category.imageUrl} alt={`Imagem da categoria ${category.name}`} className="h-36 w-full object-cover" />
+                  ) : (
+                    <div className="flex h-36 items-center justify-center bg-gradient-to-br from-[#dff3d4] via-[#fff2d0] to-[#fce6e8] text-sm font-medium text-[#806b6b]">
+                      Sem imagem
+                    </div>
                   )}
+                  <div className="p-4">
+                    <p className="truncate font-semibold">{category.name}</p>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <label className="cursor-pointer rounded-full bg-[#2d1d1e] px-3 py-2 text-xs font-semibold text-white">
+                        Escolher imagem
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="sr-only"
+                          onChange={(event) => {
+                            void handleCategoryImageChange(category, event.target.files?.[0]);
+                            event.currentTarget.value = "";
+                          }}
+                        />
+                      </label>
+                      {category.imageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => void handleClearCategoryImage(category)}
+                          className="rounded-full border border-[#eadbb1] px-3 py-2 text-xs font-semibold text-[#806b6b]"
+                        >
+                          Remover imagem
+                        </button>
+                      )}
+                      {category.id.startsWith("existing-") ? null : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleRenameCategory(category)}
+                            className="rounded-full px-2 py-2 text-xs font-semibold text-[#8d6f1d]"
+                          >
+                            Renomear
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCategory(category)}
+                            className="rounded-full px-2 py-2 text-xs font-semibold text-[#b13d3d]"
+                          >
+                            Excluir
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
                 </div>
               ))}
             </div>
           </section>
           <section className="rounded-[28px] border border-[#ebd8a2] bg-white p-6 shadow-sm">
+            <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
+              <div>
+                <p className="text-sm font-bold uppercase tracking-[0.22em] text-[#8d6f1d]">Integração de catálogo</p>
+                <h2 className="mt-2 text-2xl font-semibold">WhatsApp Business</h2>
+                <p className="mt-2 max-w-2xl text-sm leading-6 text-[#806b6b]">
+                  {whatsappCatalogStatus.configured
+                    ? "Credenciais configuradas. A sincronização importa dados e imagens e atualiza os produtos existentes."
+                    : `Configure ${whatsappCatalogStatus.missing.join(", ") || "as credenciais do catálogo"} no ambiente seguro do backend para ativar a importação.`}
+                  {" "}O token nunca é enviado nem exibido nesta tela. Produtos novos entram com estoque zero e precisam ser conferidos antes da venda.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleSyncWhatsAppCatalog()}
+                disabled={!whatsappCatalogStatus.configured || syncingWhatsAppCatalog}
+                className="shrink-0 rounded-full bg-[#2d1d1e] px-5 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {syncingWhatsAppCatalog ? "Sincronizando..." : "Sincronizar catálogo"}
+              </button>
+            </div>
+            {!whatsappCatalogStatus.configured && (
+              <p className="mt-4 rounded-2xl bg-[#fffdf8] px-4 py-3 text-xs leading-5 text-[#806b6b]">
+                Configure <code>WHATSAPP_ACCESS_TOKEN</code> e <code>WHATSAPP_CATALOG_ID</code> no ambiente do servidor. <code>WHATSAPP_GRAPH_API_VERSION</code> é opcional (padrão v27.0). Reinicie a API após configurá-las.
+              </p>
+            )}
+          </section>
+          <section className="rounded-[28px] border border-[#ebd8a2] bg-white p-6 shadow-sm">
+            <div className="mb-5">
+              <p className="text-sm font-bold uppercase tracking-[0.22em] text-[#8d6f1d]">Personalização da loja</p>
+              <h2 className="mt-2 text-2xl font-semibold">Conteúdo e aparência da página principal</h2>
+              <p className="mt-2 text-sm text-[#806b6b]">Altere textos, imagem de destaque, dicas e as cores principais da vitrine.</p>
+            </div>
+            <form onSubmit={handleSaveStorefront} className="space-y-6">
+              {storefrontFieldGroups.map((group) => (
+                <fieldset key={group.title}>
+                  <legend className="mb-3 text-lg font-semibold">{group.title}</legend>
+                  <div className="grid gap-4 md:grid-cols-2">
+                    {group.fields.map(({ key, label, multiline }) => (
+                      <label key={key} className={`block text-sm font-semibold text-[#4c3b3d] ${multiline ? "md:col-span-2" : ""}`}>
+                        {label}
+                        {multiline ? (
+                          <textarea
+                            value={storefrontSettings[key]}
+                            onChange={(event) => setStorefrontSettings((current) => ({ ...current, [key]: event.target.value }))}
+                            className="mt-2 min-h-24 w-full rounded-2xl border border-[#eadbb1] bg-[#fffdf8] px-4 py-3"
+                          />
+                        ) : (
+                          <input
+                            value={storefrontSettings[key]}
+                            onChange={(event) => setStorefrontSettings((current) => ({ ...current, [key]: event.target.value }))}
+                            className="mt-2 w-full rounded-2xl border border-[#eadbb1] bg-[#fffdf8] px-4 py-3"
+                          />
+                        )}
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+              ))}
+              <fieldset>
+                <legend className="mb-3 text-lg font-semibold">Dicas de cuidados</legend>
+                <div className="space-y-3">
+                  {storefrontSettings.careTips.map((tip, index) => (
+                    <div key={tip.id} className="grid gap-3 rounded-2xl border border-[#eadbb1] bg-[#fffdf8] p-4 md:grid-cols-[1fr_1fr_auto] md:items-end">
+                      <label className="text-sm font-semibold text-[#4c3b3d]">
+                        Dica {index + 1}
+                        <textarea
+                          value={tip.text}
+                          maxLength={180}
+                          onChange={(event) => setStorefrontSettings((current) => ({
+                            ...current,
+                            careTips: current.careTips.map((item) => item.id === tip.id ? { ...item, text: event.target.value } : item),
+                          }))}
+                          className="mt-2 min-h-20 w-full rounded-2xl border border-[#eadbb1] bg-white px-4 py-3"
+                        />
+                      </label>
+                      <label className="text-sm font-semibold text-[#4c3b3d]">
+                        Produto relacionado (opcional)
+                        <select
+                          value={tip.productId}
+                          onChange={(event) => setStorefrontSettings((current) => ({
+                            ...current,
+                            careTips: current.careTips.map((item) => item.id === tip.id ? { ...item, productId: event.target.value } : item),
+                          }))}
+                          className="mt-2 w-full rounded-2xl border border-[#eadbb1] bg-white px-4 py-3"
+                        >
+                          <option value="">Sem produto relacionado</option>
+                          {tip.productId && !products.some((product) => product.id === tip.productId) && (
+                            <option value={tip.productId}>Produto não encontrado — remova o vínculo</option>
+                          )}
+                          {products.filter((product) => product.id).map((product) => (
+                            <option key={product.id} value={product.id}>{product.name}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setStorefrontSettings((current) => ({
+                          ...current,
+                          careTips: current.careTips.filter((item) => item.id !== tip.id),
+                        }))}
+                        className="rounded-full border border-[#f0c7c1] px-4 py-3 text-sm font-semibold text-[#a9433c]"
+                      >
+                        Remover
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={storefrontSettings.careTips.length >= 12}
+                  onClick={() => setStorefrontSettings((current) => ({
+                    ...current,
+                    careTips: [...current.careTips, { id: `tip-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, text: "", productId: "" }],
+                  }))}
+                  className="mt-3 rounded-full border border-[#d9c074] px-4 py-2 text-sm font-semibold text-[#6d5118] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Adicionar dica
+                </button>
+              </fieldset>
+              <fieldset>
+                <legend className="mb-3 text-lg font-semibold">Cores principais</legend>
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  {([
+                    ["background", "Fundo da página"],
+                    ["primary", "Cor principal"],
+                    ["accent", "Destaque"],
+                    ["accentSoft", "Destaque suave"],
+                  ] as const).map(([key, label]) => (
+                    <label key={key} className="flex items-center gap-3 rounded-2xl border border-[#eadbb1] bg-[#fffdf8] p-3 text-sm font-semibold">
+                      <input
+                        type="color"
+                        value={storefrontSettings.colors[key]}
+                        onChange={(event) => setStorefrontSettings((current) => ({
+                          ...current,
+                          colors: { ...current.colors, [key]: event.target.value },
+                        }))}
+                        className="h-10 w-12 cursor-pointer rounded-lg border-0 bg-transparent"
+                      />
+                      <span>{label}<small className="block font-normal text-[#806b6b]">{storefrontSettings.colors[key]}</small></span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <button type="submit" className="rounded-full bg-[#2d1d1e] px-6 py-3 text-sm font-semibold text-white">
+                Salvar alterações da página principal
+              </button>
+            </form>
+          </section>
+          <section className="rounded-[28px] border border-[#ebd8a2] bg-white p-6 shadow-sm">
             <div className="grid gap-6 lg:grid-cols-[0.8fr_1.2fr]">
               <div>
                 <p className="text-sm font-bold uppercase tracking-[0.22em] text-[#8d6f1d]">Entrega</p>
-                <h2 className="mt-2 text-2xl font-semibold">Taxas por bairro</h2>
+                <h2 className="mt-2 text-2xl font-semibold">Taxas por bairro ou rua</h2>
                 <p className="mt-2 text-sm leading-6 text-[#806b6b]">
-                  Cadastre o valor cobrado para cada bairro. A taxa cadastrada será usada no endereço e no pedido, mesmo com diferenças de acentuação ou maiúsculas.
+                  A taxa de uma rua específica tem prioridade sobre a taxa do bairro. O cliente verá o valor automaticamente ao informar o endereço; não há cálculo por distância.
                 </p>
                 <form onSubmit={handleSaveDeliveryRate} className="mt-5 space-y-3">
                   <label className="block text-sm font-semibold text-[#4c3b3d]">
-                    Bairro
+                    Tipo de regra
+                    <select
+                      value={deliveryRateForm.matchType}
+                      onChange={(event) => setDeliveryRateForm((current) => ({ ...current, matchType: event.target.value as DeliveryRate["matchType"] }))}
+                      className="mt-2 w-full rounded-2xl border border-[#eadbb1] bg-[#fffdf8] px-4 py-3"
+                    >
+                      <option value="NEIGHBORHOOD">Bairro</option>
+                      <option value="STREET">Rua</option>
+                    </select>
+                  </label>
+                  <label className="block text-sm font-semibold text-[#4c3b3d]">
+                    {deliveryRateForm.matchType === "STREET" ? "Nome da rua" : "Nome do bairro"}
                     <input
                       required
                       minLength={2}
-                      value={deliveryRateForm.neighborhood}
-                      onChange={(event) => setDeliveryRateForm((current) => ({ ...current, neighborhood: event.target.value }))}
-                      placeholder="Ex.: Tijuca"
+                      value={deliveryRateForm.location}
+                      onChange={(event) => setDeliveryRateForm((current) => ({ ...current, location: event.target.value }))}
+                      placeholder={deliveryRateForm.matchType === "STREET" ? "Ex.: Rua das Flores" : "Ex.: Tijuca"}
                       className="mt-2 w-full rounded-2xl border border-[#eadbb1] bg-[#fffdf8] px-4 py-3 outline-none"
                     />
                   </label>
@@ -883,7 +1410,7 @@ export default function AdminPage() {
                         type="button"
                         onClick={() => {
                           setEditingDeliveryRateId(null);
-                          setDeliveryRateForm({ neighborhood: "", fee: "" });
+                          setDeliveryRateForm({ location: "", matchType: "NEIGHBORHOOD", fee: "" });
                         }}
                         className="rounded-full border border-[#d9c074] px-4 py-3 text-sm font-semibold"
                       >
@@ -898,12 +1425,12 @@ export default function AdminPage() {
                 <div className="mt-4 space-y-2">
                   {deliveryRates.length === 0 ? (
                     <p className="rounded-2xl bg-[#fffdf8] p-4 text-sm text-[#806b6b]">
-                      Nenhuma taxa definida. Bairros sem taxa continuarão usando o cálculo atual por distância.
+                      Nenhuma taxa definida. Cadastre uma taxa para cada bairro atendido ou para ruas específicas.
                     </p>
                   ) : deliveryRates.map((rate) => (
                     <div key={rate.id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#eadbb1] bg-[#fffdf8] p-4">
                       <div>
-                        <p className="font-semibold">{rate.neighborhood}</p>
+                        <p className="font-semibold">{rate.location} <span className="text-xs font-normal text-[#806b6b]">· {rate.matchType === "STREET" ? "Rua" : "Bairro"}</span></p>
                         <p className="text-sm text-[#806b6b]">R$ {Number(rate.fee).toFixed(2).replace(".", ",")}</p>
                       </div>
                       <div className="flex gap-2">
@@ -911,7 +1438,7 @@ export default function AdminPage() {
                           type="button"
                           onClick={() => {
                             setEditingDeliveryRateId(rate.id);
-                            setDeliveryRateForm({ neighborhood: rate.neighborhood, fee: String(rate.fee) });
+                            setDeliveryRateForm({ location: rate.location, matchType: rate.matchType, fee: String(rate.fee) });
                           }}
                           className="rounded-full border border-[#d9c074] px-3 py-2 text-xs font-semibold"
                         >
@@ -928,6 +1455,39 @@ export default function AdminPage() {
                     </div>
                   ))}
                 </div>
+              </div>
+            </div>
+            <div className="mt-8 border-t border-[#eadbb1] pt-6">
+              <h3 className="text-lg font-semibold">Locais sem entrega</h3>
+              <p className="mt-1 text-sm text-[#806b6b]">Pedidos para esses bairros ou ruas serão bloqueados. A retirada na loja continua disponível.</p>
+              <form onSubmit={handleAddDeliveryExclusion} className="mt-4 grid gap-3 md:grid-cols-[180px_1fr_auto]">
+                <select
+                  value={deliveryExclusionForm.matchType}
+                  onChange={(event) => setDeliveryExclusionForm((current) => ({ ...current, matchType: event.target.value as DeliveryExclusion["matchType"] }))}
+                  className="rounded-2xl border border-[#eadbb1] bg-[#fffdf8] px-4 py-3"
+                >
+                  <option value="NEIGHBORHOOD">Bairro</option>
+                  <option value="STREET">Rua</option>
+                </select>
+                <input
+                  required
+                  minLength={2}
+                  value={deliveryExclusionForm.location}
+                  onChange={(event) => setDeliveryExclusionForm((current) => ({ ...current, location: event.target.value }))}
+                  placeholder={deliveryExclusionForm.matchType === "STREET" ? "Nome da rua" : "Nome do bairro"}
+                  className="rounded-2xl border border-[#eadbb1] bg-[#fffdf8] px-4 py-3"
+                />
+                <button type="submit" className="rounded-full bg-[#2d1d1e] px-5 py-3 text-sm font-semibold text-white">Bloquear entrega</button>
+              </form>
+              <div className="mt-4 space-y-2">
+                {deliveryExclusions.length === 0 ? (
+                  <p className="rounded-2xl bg-[#fffdf8] p-4 text-sm text-[#806b6b]">Nenhum local bloqueado.</p>
+                ) : deliveryExclusions.map((exclusion) => (
+                  <div key={exclusion.id} className="flex items-center justify-between gap-3 rounded-2xl border border-[#eadbb1] bg-[#fffdf8] p-4">
+                    <span className="font-semibold">{exclusion.location} · {exclusion.matchType === "STREET" ? "Rua" : "Bairro"}</span>
+                    <button type="button" onClick={() => handleDeleteDeliveryExclusion(exclusion)} className="rounded-full bg-[#d84a4a] px-3 py-2 text-xs font-semibold text-white">Remover</button>
+                  </div>
+                ))}
               </div>
             </div>
           </section>

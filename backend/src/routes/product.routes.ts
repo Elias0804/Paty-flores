@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { requireAdmin, requireAuth, type AuthenticatedRequest } from "../middlewares/auth.middleware.js";
 import { getRouteId } from "../utils/route-param.js";
+import { enqueuePriceChangeNotifications } from "../services/notification.service.js";
 
 const router = Router();
 
@@ -86,16 +87,27 @@ router.put("/:id", requireAuth, requireAdmin, async (req: AuthenticatedRequest, 
       create: { name: categoryName },
     });
 
-    const product = await prisma.product.update({
-      where: { id },
-      data: {
-        name: data.name,
-        description: data.description,
-        price: data.price,
-        category: categoryName,
-        stock: data.stock,
-        imageUrl: data.imageUrl || null,
-      },
+    const previous = await prisma.product.findUnique({ where: { id }, select: { id: true, price: true } });
+    if (!previous) return res.status(404).json({ message: "Produto não encontrado." });
+    const product = await prisma.$transaction(async (transaction) => {
+      const updated = await transaction.product.update({
+        where: { id },
+        data: {
+          name: data.name,
+          description: data.description,
+          price: data.price,
+          category: categoryName,
+          stock: data.stock,
+          imageUrl: data.imageUrl || null,
+        },
+      });
+      await enqueuePriceChangeNotifications(transaction, {
+        id,
+        name: updated.name,
+        oldPrice: Number(previous.price),
+        newPrice: Number(updated.price),
+      });
+      return updated;
     });
 
     return res.json(product);

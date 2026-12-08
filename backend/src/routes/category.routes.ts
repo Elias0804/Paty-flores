@@ -34,6 +34,30 @@ const categorySchema = z.object({
 	name: z.string().trim().min(2, "Informe um nome com pelo menos 2 caracteres."),
 });
 
+const categoryImageSchema = z.object({
+	name: z.string().trim().min(2, "Informe o nome da categoria."),
+	imageUrl: z.string().trim().max(8_000_000).nullable().refine(
+		(value) => value === null || value === "" || value.startsWith("/") && !value.startsWith("//")
+			|| z.url().safeParse(value).success
+			|| /^data:image\/(png|jpeg|webp);base64,/.test(value),
+		"Informe uma URL ou imagem válida.",
+	),
+});
+
+router.patch("/image", requireAuth, requireAdmin, async (req, res, next) => {
+	try {
+		const data = categoryImageSchema.parse(req.body);
+		const category = await prisma.category.upsert({
+			where: { name: data.name },
+			update: { imageUrl: data.imageUrl || null },
+			create: { name: data.name, imageUrl: data.imageUrl || null },
+		});
+		return res.json(category);
+	} catch (error) {
+		return next(error);
+	}
+});
+
 router.post("/", requireAuth, requireAdmin, async (req: AuthenticatedRequest, res, next) => {
 	try {
 		const data = categorySchema.parse(req.body);
@@ -73,7 +97,7 @@ router.put("/:id", requireAuth, requireAdmin, async (req: AuthenticatedRequest, 
       }),
     ]);
 
-    return res.json({ id, name: data.name });
+    return res.json({ id, name: data.name, imageUrl: current.imageUrl });
   } catch (error) {
     return next(error);
   }

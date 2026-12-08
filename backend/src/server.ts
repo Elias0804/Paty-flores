@@ -2,6 +2,7 @@
 import bcrypt from "bcryptjs";
 import app from "./app.js";
 import { prisma } from "./lib/prisma.js";
+import { startNotificationWorker } from "./services/notification.service.js";
 
 async function ensureDefaultAdmin() {
   const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
@@ -63,6 +64,7 @@ async function startServer() {
   console.log("Database connection established.");
 
   await ensureDefaultAdmin();
+  startNotificationWorker();
 
   app.listen(port, "0.0.0.0", () => {
     console.log(`Paty Flores API running on port ${port}.`);

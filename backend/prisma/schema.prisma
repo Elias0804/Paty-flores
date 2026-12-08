@@ -21,18 +21,49 @@ enum OrderStatus {
   CANCELLED
 }
 
+enum DeliveryRateType {
+  NEIGHBORHOOD
+  STREET
+}
+
+enum FulfillmentMethod {
+  DELIVERY
+  PICKUP
+}
+
+enum VerificationPurpose {
+  PASSWORD_RESET
+  WHATSAPP_VERIFY
+}
+
+enum NotificationChannel {
+  EMAIL
+  WHATSAPP
+}
+
+enum NotificationStatus {
+  PENDING
+  PROCESSING
+  SENT
+  FAILED
+}
+
 model User {
-  id        String   @id @default(cuid())
-  name      String
-  email     String   @unique
-  password  String
-  role      Role     @default(CUSTOMER)
-  paymentMethods String[] @default([])
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id                 String   @id @default(cuid())
+  name               String
+  email              String   @unique
+  password           String
+  role               Role     @default(CUSTOMER)
+  paymentMethods     String[] @default([])
+  whatsappNumber     String?  @unique
+  whatsappVerified   Boolean  @default(false)
+  priceAlertsOptIn   Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
   orders Order[]
   addresses Address[]
+  verificationCodes VerificationCode[]
 
   @@map("users")
 }
@@ -49,6 +80,8 @@ model Address {
   city          String
   state         String
   postalCode    String
+  recipientMessage String?
+  anonymousGift Boolean  @default(false)
   latitude      Float?
   longitude     Float?
   createdAt     DateTime @default(now())
@@ -61,15 +94,22 @@ model Address {
 }
 
 model Product {
-  id          String   @id @default(cuid())
-  name        String
-  description String
-  price       Decimal  @db.Decimal(10, 2)
-  category    String
-  stock       Int      @default(0)
-  imageUrl    String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id                    String   @id @default(cuid())
+  name                  String
+  description           String
+  price                 Decimal  @db.Decimal(10, 2)
+  category              String
+  stock                 Int      @default(0)
+  imageUrl              String?
+  brand                 String?
+  whatsappProductId     String?  @unique
+  whatsappRetailerId    String?
+  whatsappProductUrl    String?
+  whatsappAvailability String?
+  whatsappCurrency      String?
+  whatsappCatalogData   Json?    @db.JsonB
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
 
   orderItems OrderItem[]
 
@@ -79,6 +119,7 @@ model Product {
 model Category {
   id        String   @id @default(cuid())
   name      String   @unique
+  imageUrl  String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -86,20 +127,43 @@ model Category {
 }
 
 model DeliveryRate {
-  id                    String   @id @default(cuid())
-  neighborhood           String
-  normalizedNeighborhood String   @unique
-  fee                   Decimal  @db.Decimal(10, 2)
-  createdAt             DateTime @default(now())
-  updatedAt             DateTime @updatedAt
+  id                 String          @id @default(cuid())
+  location           String
+  normalizedLocation String
+  matchType          DeliveryRateType @default(NEIGHBORHOOD)
+  fee                Decimal         @db.Decimal(10, 2)
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
 
+  @@unique([matchType, normalizedLocation])
   @@map("delivery_rates")
+}
+
+model DeliveryExclusion {
+  id                 String          @id @default(cuid())
+  location           String
+  normalizedLocation String
+  matchType          DeliveryRateType @default(NEIGHBORHOOD)
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  @@unique([matchType, normalizedLocation])
+  @@map("delivery_exclusions")
+}
+
+model StoreSettings {
+  id        String   @id @default("store")
+  content   Json     @db.JsonB
+  updatedAt DateTime @updatedAt
+
+  @@map("store_settings")
 }
 
 model Order {
   id            String      @id @default(cuid())
   userId        String
   status        OrderStatus @default(PENDING)
+  fulfillmentMethod FulfillmentMethod @default(DELIVERY)
   subtotal      Decimal     @db.Decimal(10, 2)
   deliveryFee   Decimal     @db.Decimal(10, 2)
   total         Decimal     @db.Decimal(10, 2)
@@ -112,6 +176,8 @@ model Order {
   neighborhood  String
   city          String
   postalCode    String
+  recipientMessage String?
+  anonymousGift    Boolean  @default(false)
   deliveryDate  DateTime?
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
@@ -121,6 +187,42 @@ model Order {
 
   @@index([userId, createdAt])
   @@map("orders")
+}
+
+model VerificationCode {
+  id        String             @id @default(cuid())
+  userId    String
+  recipient String
+  purpose   VerificationPurpose
+  channel   NotificationChannel
+  codeHash  String
+  expiresAt DateTime
+  attempts  Int                @default(0)
+  usedAt    DateTime?
+  createdAt DateTime           @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose, channel, createdAt])
+  @@map("verification_codes")
+}
+
+model NotificationOutbox {
+  id          String             @id @default(cuid())
+  channel     NotificationChannel @default(EMAIL)
+  recipient   String
+  template    String
+  payload     Json               @db.JsonB
+  status      NotificationStatus @default(PENDING)
+  attempts    Int                @default(0)
+  availableAt DateTime           @default(now())
+  lockedAt    DateTime?
+  sentAt      DateTime?
+  lastError   String?
+  createdAt   DateTime           @default(now())
+
+  @@index([status, availableAt, createdAt])
+  @@map("notification_outbox")
 }
 
 model OrderItem {

@@ -1,33 +1,7 @@
 import { prisma } from "../lib/prisma.js";
 
-const STORE_ADDRESS = "Rua das Flores, Saens Pena, Tijuca, Rio de Janeiro, RJ, Brasil";
-const BASE_FEE = 15;
-
-type Coordinates = { lat: number; lon: number };
-
-async function geocode(address: string): Promise<Coordinates> {
-  const params = new URLSearchParams({ q: address, format: "jsonv2", limit: "1", countrycodes: "br" });
-  const response = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
-    headers: { "User-Agent": "PatyFlores/1.0 (delivery quote)" },
-  });
-  if (!response.ok) throw new Error("Não foi possível localizar o endereço para calcular o frete.");
-  const results = (await response.json()) as Array<{ lat: string; lon: string }>;
-  if (!results[0]) throw new Error("Endereço não encontrado. Confira os dados e o CEP.");
-  return { lat: Number(results[0].lat), lon: Number(results[0].lon) };
-}
-
-function distanceInMeters(from: Coordinates, to: Coordinates) {
-  const earthRadius = 6371000;
-  const latitudeDelta = ((to.lat - from.lat) * Math.PI) / 180;
-  const longitudeDelta = ((to.lon - from.lon) * Math.PI) / 180;
-  const latitudeFrom = (from.lat * Math.PI) / 180;
-  const latitudeTo = (to.lat * Math.PI) / 180;
-  const value = Math.sin(latitudeDelta / 2) ** 2 + Math.cos(latitudeFrom) * Math.cos(latitudeTo) * Math.sin(longitudeDelta / 2) ** 2;
-  return 2 * earthRadius * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
-}
-
-export function normalizeNeighborhood(neighborhood: string) {
-  return neighborhood
+export function normalizeLocation(location: string) {
+  return location
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .trim()
@@ -35,26 +9,44 @@ export function normalizeNeighborhood(neighborhood: string) {
     .toLowerCase();
 }
 
-export async function calculateShipping(address: string, neighborhood: string, coordinates?: Coordinates | null) {
-  const rate = await prisma.deliveryRate.findUnique({
-    where: { normalizedNeighborhood: normalizeNeighborhood(neighborhood) },
+export async function findDeliveryExclusion(neighborhood: string, street: string) {
+  const exclusions = await prisma.deliveryExclusion.findMany({
+    where: {
+      OR: [
+        { matchType: "STREET", normalizedLocation: normalizeLocation(street) },
+        { matchType: "NEIGHBORHOOD", normalizedLocation: normalizeLocation(neighborhood) },
+      ],
+    },
+    orderBy: { matchType: "asc" },
   });
-  if (rate) {
-    return {
-      distanceMeters: null,
-      fee: Number(rate.fee),
-      method: "neighborhood" as const,
-      neighborhood: rate.neighborhood,
-    };
-  }
-
-  const store = await geocode(STORE_ADDRESS);
-  const destination = coordinates ?? await geocode(address);
-  const distanceMeters = Math.round(distanceInMeters(store, destination));
-  const extraBlocks = Math.max(0, Math.ceil((distanceMeters - 1000) / 100));
-  return { distanceMeters, fee: BASE_FEE + extraBlocks * 3, method: "distance" as const, neighborhood };
+  return exclusions.find((exclusion) => exclusion.matchType === "STREET")
+    ?? exclusions.find((exclusion) => exclusion.matchType === "NEIGHBORHOOD")
+    ?? null;
 }
 
-export function formatAddress(address: { street: string; number: string; complement?: string | null | undefined; neighborhood: string; city: string; state: string; postalCode: string }) {
-  return [`${address.street}, ${address.number}${address.complement ? `, ${address.complement}` : ""}`, address.neighborhood, `${address.city} - ${address.state}`, address.postalCode].join(", ");
+export async function calculateShipping(neighborhood: string, street: string) {
+  const streetRate = await prisma.deliveryRate.findUnique({
+    where: {
+      matchType_normalizedLocation: {
+        matchType: "STREET",
+        normalizedLocation: normalizeLocation(street),
+      },
+    },
+  });
+  const rate = streetRate ?? await prisma.deliveryRate.findUnique({
+    where: {
+      matchType_normalizedLocation: {
+        matchType: "NEIGHBORHOOD",
+        normalizedLocation: normalizeLocation(neighborhood),
+      },
+    },
+  });
+
+  if (!rate) return null;
+
+  return {
+    fee: Number(rate.fee),
+    method: rate.matchType === "STREET" ? "street" as const : "neighborhood" as const,
+    location: rate.location,
+  };
 }
