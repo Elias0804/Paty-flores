@@ -29,13 +29,12 @@ type Order = {
   items: { name: string; quantity: number }[];
 };
 type Tab = "catalog" | "profile" | "addresses" | "payments" | "orders";
-type PaymentMethod = "PIX" | "CARD" | "BOLETO";
+type PaymentMethod = "PIX" | "CARD";
 type AddressForm = Omit<Address, "id">;
 
 const paymentOptions: { value: PaymentMethod; label: string; description: string }[] = [
   { value: "PIX", label: "Pix", description: "Pagamento rápido por Pix" },
   { value: "CARD", label: "Cartão", description: "Cartão de crédito ou débito" },
-  { value: "BOLETO", label: "Boleto", description: "Pagamento por boleto bancário" },
 ];
 
 const emptyAddress: AddressForm = {
@@ -118,7 +117,7 @@ export default function AccountPage() {
           whatsappNumber: user.whatsappNumber ?? "",
           priceAlertsOptIn: user.priceAlertsOptIn ?? false,
         });
-        setPaymentMethods(user.paymentMethods ?? []);
+        setPaymentMethods((user.paymentMethods ?? []).filter((method) => method === "PIX" || method === "CARD"));
         localStorage.setItem("paty_user", JSON.stringify(user));
         setOrders(orderData);
         setAddresses(addressData);

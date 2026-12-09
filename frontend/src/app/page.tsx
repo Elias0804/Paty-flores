@@ -501,7 +501,7 @@ export default function Home() {
                 {storefrontSettings.paymentTitle}
               </p>
               <div className="flex gap-2">
-                {['Visa', 'Mastercard', 'Pix', 'Boleto'].map((method) => (
+                {['Visa', 'Mastercard', 'Pix'].map((method) => (
                   <span key={method} className="rounded-full border border-[#5d4044] bg-[#382427] px-3 py-1.5 text-xs font-medium text-[#f8efed]">
                     {method}
                   </span>

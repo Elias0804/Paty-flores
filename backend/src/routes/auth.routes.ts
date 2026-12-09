@@ -260,7 +260,7 @@ const profileSchema = z.object({
   email: emailSchema,
   whatsappNumber: phoneSchema,
   priceAlertsOptIn: z.boolean().optional(),
-  paymentMethods: z.array(z.enum(["PIX", "CARD", "BOLETO"])).max(3).optional(),
+  paymentMethods: z.array(z.enum(["PIX", "CARD"])).max(2).optional(),
 });
 
 router.put("/me", requireAuth, async (req: AuthenticatedRequest, res, next) => {
