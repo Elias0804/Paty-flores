@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 import bcrypt from "bcryptjs";
+import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { signToken } from "../lib/jwt.js";
@@ -8,6 +9,20 @@ import { requireAuth, type AuthenticatedRequest } from "../middlewares/auth.midd
 
 const router = Router();
 const emailSchema = z.string().trim().toLowerCase().pipe(z.email());
+const authenticationLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Muitas tentativas. Aguarde alguns minutos e tente novamente." },
+});
+const verificationLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Muitas solicitações de código. Aguarde alguns minutos e tente novamente." },
+});
 
 function isUniqueConstraintError(error: unknown) {
   return typeof error === "object" && error !== null && "code" in error && error.code === "P2002";
@@ -102,7 +117,7 @@ async function verifyCode(
   return record;
 }
 
-router.post("/register", async (req, res, next) => {
+router.post("/register", authenticationLimiter, async (req, res, next) => {
   try {
     const data = registerSchema.parse(req.body);
     const existingUser = await prisma.user.findFirst({ where: { email: { equals: data.email, mode: "insensitive" } } });
@@ -132,7 +147,7 @@ router.post("/register", async (req, res, next) => {
   }
 });
 
-router.post("/login", async (req, res, next) => {
+router.post("/login", authenticationLimiter, async (req, res, next) => {
   try {
     const data = loginSchema.parse(req.body);
     const user = await prisma.user.findFirst({ where: { email: { equals: data.email, mode: "insensitive" } } });
@@ -150,7 +165,7 @@ router.post("/login", async (req, res, next) => {
   }
 });
 
-router.post("/forgot-password", async (req, res, next) => {
+router.post("/forgot-password", verificationLimiter, async (req, res, next) => {
   try {
     const data = z.object({
       email: emailSchema,
@@ -169,7 +184,7 @@ router.post("/forgot-password", async (req, res, next) => {
   }
 });
 
-router.post("/reset-password", async (req, res, next) => {
+router.post("/reset-password", authenticationLimiter, async (req, res, next) => {
   try {
     const data = z.object({
       email: emailSchema,
@@ -200,7 +215,7 @@ router.post("/reset-password", async (req, res, next) => {
   }
 });
 
-router.post("/whatsapp/verification/request", requireAuth, async (req: AuthenticatedRequest, res, next) => {
+router.post("/whatsapp/verification/request", requireAuth, verificationLimiter, async (req: AuthenticatedRequest, res, next) => {
   try {
     const user = await prisma.user.findUnique({
       where: { id: req.user!.id },
@@ -216,7 +231,7 @@ router.post("/whatsapp/verification/request", requireAuth, async (req: Authentic
   }
 });
 
-router.post("/whatsapp/verification/confirm", requireAuth, async (req: AuthenticatedRequest, res, next) => {
+router.post("/whatsapp/verification/confirm", requireAuth, authenticationLimiter, async (req: AuthenticatedRequest, res, next) => {
   try {
     const { code } = z.object({ code: z.string().regex(/^\d{6}$/) }).parse(req.body);
     const user = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { whatsappNumber: true } });

@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, startTransition, useEffect, useMemo, useState } from "react";
+import NextImage from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { API_URL } from "../../lib/store";
@@ -57,6 +58,16 @@ type Category = {
 type WhatsAppCatalogStatus = {
   configured: boolean;
   missing: string[];
+  apiVersion: string;
+};
+
+type WhatsAppCatalogPreview = {
+  total: number;
+  ready: number;
+  newProducts: number;
+  updatedProducts: number;
+  skippedCount: number;
+  skipped: { id: string | null; name: string | null; reason: string }[];
 };
 
 type NotificationStatus = {
@@ -198,7 +209,9 @@ export default function AdminPage() {
   const [deliveryRates, setDeliveryRates] = useState<DeliveryRate[]>([]);
   const [deliveryExclusions, setDeliveryExclusions] = useState<DeliveryExclusion[]>([]);
   const [storefrontSettings, setStorefrontSettings] = useState<StorefrontSettings>(DEFAULT_STOREFRONT_SETTINGS);
-  const [whatsappCatalogStatus, setWhatsappCatalogStatus] = useState<WhatsAppCatalogStatus>({ configured: false, missing: [] });
+  const [whatsappCatalogStatus, setWhatsappCatalogStatus] = useState<WhatsAppCatalogStatus>({ configured: false, missing: [], apiVersion: "v27.0" });
+  const [whatsappCatalogPreview, setWhatsappCatalogPreview] = useState<WhatsAppCatalogPreview | null>(null);
+  const [previewingWhatsAppCatalog, setPreviewingWhatsAppCatalog] = useState(false);
   const [notificationStatus, setNotificationStatus] = useState<NotificationStatus | null>(null);
   const [syncingWhatsAppCatalog, setSyncingWhatsAppCatalog] = useState(false);
   const [categoryName, setCategoryName] = useState("");
@@ -211,7 +224,7 @@ export default function AdminPage() {
   const [customers, setCustomers] = useState<AdminCustomer[]>([]);
   const [form, setForm] = useState<Product>(EMPTY_PRODUCT);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [loginData, setLoginData] = useState({ email: "admin@patyflores.com", password: "admin123" });
+  const [loginData, setLoginData] = useState({ email: "", password: "" });
   const [registerData, setRegisterData] = useState({ name: "", email: "", password: "", whatsappNumber: "", priceAlertsOptIn: false });
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [showPassword, setShowPassword] = useState(false);
@@ -258,42 +271,15 @@ export default function AdminPage() {
 
       if (response.ok) {
         const data = await response.json();
+        if (!Array.isArray(data)) throw new Error("A resposta do catálogo está inválida.");
         setProducts(data);
         return;
       }
-
-      setProducts([
-        {
-          id: "demo-1",
-          name: "Buquê de Rosas",
-          description: "Buquê clássico para presentes e celebrações.",
-          price: 89.9,
-          category: "Arranjos",
-          stock: 12,
-          imageUrl: "/logo-paty-flores.svg",
-        },
-        {
-          id: "demo-2",
-          name: "Vaso Cerâmico",
-          description: "Vaso decorativo para plantas e ambientes.",
-          price: 74.5,
-          category: "Vasos",
-          stock: 8,
-          imageUrl: "/logo-paty-flores.svg",
-        },
-      ]);
-    } catch {
-      setProducts([
-        {
-          id: "demo-1",
-          name: "Buquê de Rosas",
-          description: "Buquê clássico para presentes e celebrações.",
-          price: 89.9,
-          category: "Arranjos",
-          stock: 12,
-          imageUrl: "/logo-paty-flores.svg",
-        },
-      ]);
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.message || "Não foi possível carregar os produtos.");
+    } catch (error) {
+      setProducts([]);
+      setStatus(error instanceof Error ? error.message : "Não foi possível carregar os produtos.");
     }
   }
 
@@ -390,8 +376,28 @@ export default function AdminPage() {
     }
   }
 
+  async function handlePreviewWhatsAppCatalog() {
+    if (!token || previewingWhatsAppCatalog || !whatsappCatalogStatus.configured) return;
+    setPreviewingWhatsAppCatalog(true);
+    setWhatsappCatalogPreview(null);
+    try {
+      const response = await fetch(`${API_URL}/api/whatsapp/catalog/preview`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Não foi possível verificar o catálogo.");
+      setWhatsappCatalogPreview(result);
+      setStatus(`Verificação concluída: ${result.ready} de ${result.total} produtos prontos para importar.`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Não foi possível verificar o catálogo.");
+    } finally {
+      setPreviewingWhatsAppCatalog(false);
+    }
+  }
+
   async function handleSyncWhatsAppCatalog() {
-    if (!token || syncingWhatsAppCatalog) return;
+    if (!token || syncingWhatsAppCatalog || !whatsappCatalogPreview?.ready) return;
     setSyncingWhatsAppCatalog(true);
     try {
       const response = await fetch(`${API_URL}/api/whatsapp/catalog/sync`, {
@@ -401,7 +407,8 @@ export default function AdminPage() {
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || "Não foi possível sincronizar o catálogo WhatsApp.");
       await Promise.all([fetchProducts(token), fetchCategories()]);
-      setStatus(`Catálogo sincronizado: ${result.imported} novos, ${result.updated} atualizados (${result.total} no catálogo). Produtos novos ficam sem estoque até você cadastrá-lo.`);
+      setWhatsappCatalogPreview(null);
+      setStatus(`Importação concluída: ${result.imported} novos, ${result.updated} atualizados; ${result.skippedCount} ignorados de ${result.total}. Produtos novos ficam sem estoque até você cadastrá-lo.`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Não foi possível sincronizar o catálogo WhatsApp.");
     } finally {
@@ -899,7 +906,7 @@ export default function AdminPage() {
             <div className="relative overflow-hidden bg-[#302021] p-7 text-[#fffaf5] sm:p-10">
               <div className="absolute -right-16 -top-16 h-48 w-48 rounded-full border-[22px] border-[#e0b63b]/25" />
               <div className="relative z-10 flex h-full flex-col">
-                <img src="/logo-paty-flores.svg" alt="Paty Flores" className="h-auto w-48 brightness-0 invert" />
+                <NextImage src="/logo-paty-flores.svg" alt="Paty Flores" width={192} height={48} className="h-auto w-48 brightness-0 invert" />
                 <p className="mt-12 text-xs font-bold uppercase tracking-[0.24em] text-[#f1d36d]">Sua loja de flores</p>
                 <h2 className="mt-3 max-w-sm text-3xl font-semibold leading-tight">Flores para celebrar o que importa.</h2>
                 <p className="mt-4 max-w-sm text-sm leading-7 text-[#eadfdb]">
@@ -1154,7 +1161,7 @@ export default function AdminPage() {
               ) : categories.map((category) => (
                 <div key={category.id} className="overflow-hidden rounded-2xl border border-[#eadbb1] bg-[#fffdf8]">
                   {category.imageUrl ? (
-                    <img src={category.imageUrl} alt={`Imagem da categoria ${category.name}`} className="h-36 w-full object-cover" />
+                    <NextImage src={category.imageUrl} alt={`Imagem da categoria ${category.name}`} width={600} height={144} unoptimized className="h-36 w-full object-cover" />
                   ) : (
                     <div className="flex h-36 items-center justify-center bg-gradient-to-br from-[#dff3d4] via-[#fff2d0] to-[#fce6e8] text-sm font-medium text-[#806b6b]">
                       Sem imagem
@@ -1215,23 +1222,64 @@ export default function AdminPage() {
                 <h2 className="mt-2 text-2xl font-semibold">WhatsApp Business</h2>
                 <p className="mt-2 max-w-2xl text-sm leading-6 text-[#806b6b]">
                   {whatsappCatalogStatus.configured
-                    ? "Credenciais configuradas. A sincronização importa dados e imagens e atualiza os produtos existentes."
+                    ? `Credenciais encontradas. API configurada: ${whatsappCatalogStatus.apiVersion}. Faça uma verificação antes de importar.`
                     : `Configure ${whatsappCatalogStatus.missing.join(", ") || "as credenciais do catálogo"} no ambiente seguro do backend para ativar a importação.`}
-                  {" "}O token nunca é enviado nem exibido nesta tela. Produtos novos entram com estoque zero e precisam ser conferidos antes da venda.
+                  {" "}O token nunca é enviado nem exibido nesta tela. Produtos novos entram com estoque zero e precisam ser conferidos antes da venda. Preços e dados do produto são atualizados a cada importação; o estoque local é preservado.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => void handleSyncWhatsAppCatalog()}
-                disabled={!whatsappCatalogStatus.configured || syncingWhatsAppCatalog}
-                className="shrink-0 rounded-full bg-[#2d1d1e] px-5 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {syncingWhatsAppCatalog ? "Sincronizando..." : "Sincronizar catálogo"}
-              </button>
+              <div className="flex shrink-0 flex-col gap-2 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={() => void handlePreviewWhatsAppCatalog()}
+                  disabled={!whatsappCatalogStatus.configured || previewingWhatsAppCatalog || syncingWhatsAppCatalog}
+                  className="rounded-full border border-[#2d1d1e] px-5 py-3 text-sm font-semibold text-[#2d1d1e] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {previewingWhatsAppCatalog ? "Verificando..." : "Verificar catálogo"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSyncWhatsAppCatalog()}
+                  disabled={!whatsappCatalogStatus.configured || !whatsappCatalogPreview?.ready || syncingWhatsAppCatalog || previewingWhatsAppCatalog}
+                  className="rounded-full bg-[#2d1d1e] px-5 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {syncingWhatsAppCatalog ? "Importando..." : "Importar produtos"}
+                </button>
+              </div>
             </div>
+            <ol className="mt-5 grid gap-3 text-sm leading-6 text-[#6a5555] md:grid-cols-2">
+              <li className="rounded-2xl bg-[#fffdf8] p-4"><strong>1.</strong> Tenha um catálogo de produtos no Meta Commerce Manager e copie o ID numérico do catálogo.</li>
+              <li className="rounded-2xl bg-[#fffdf8] p-4"><strong>2.</strong> Crie um token de acesso no Meta for Developers com acesso de leitura ao catálogo associado ao negócio.</li>
+              <li className="rounded-2xl bg-[#fffdf8] p-4"><strong>3.</strong> Configure <code>WHATSAPP_ACCESS_TOKEN</code> e <code>WHATSAPP_CATALOG_ID</code> no ambiente do backend e reinicie a API. Nunca coloque o token no frontend.</li>
+              <li className="rounded-2xl bg-[#fffdf8] p-4"><strong>4.</strong> Clique em “Verificar catálogo”, corrija itens inválidos se houver e depois importe os produtos conferidos.</li>
+            </ol>
+            <div className="mt-4 flex flex-wrap gap-4 text-sm font-semibold text-[#8d6f1d]">
+              <a href="https://business.facebook.com/commerce/" target="_blank" rel="noreferrer">Abrir Commerce Manager ↗</a>
+              <a href="https://developers.facebook.com/apps/" target="_blank" rel="noreferrer">Abrir Meta for Developers ↗</a>
+            </div>
+            {whatsappCatalogPreview && (
+              <div className="mt-5 rounded-2xl border border-[#eadbb1] bg-[#fffdf8] p-4">
+                <p className="font-semibold">Prévia da importação</p>
+                <p className="mt-1 text-sm leading-6 text-[#6a5555]">
+                  {whatsappCatalogPreview.total} no catálogo · {whatsappCatalogPreview.newProducts} novos · {whatsappCatalogPreview.updatedProducts} serão atualizados · {whatsappCatalogPreview.skippedCount} inválidos ou duplicados.
+                  {whatsappCatalogPreview.ready > 0 && " A importação não altera o estoque já cadastrado."}
+                </p>
+                {whatsappCatalogPreview.skipped.length > 0 && (
+                  <ul className="mt-3 space-y-2 text-xs text-[#8b3830]">
+                    {whatsappCatalogPreview.skipped.map((item, index) => (
+                      <li key={`${item.id ?? "produto"}-${index}`}>
+                        {item.name || item.id || "Produto sem identificação"}: {item.reason}
+                      </li>
+                    ))}
+                    {whatsappCatalogPreview.skippedCount > whatsappCatalogPreview.skipped.length && (
+                      <li>Há mais itens ignorados; a lista está limitada para facilitar a leitura.</li>
+                    )}
+                  </ul>
+                )}
+              </div>
+            )}
             {!whatsappCatalogStatus.configured && (
-              <p className="mt-4 rounded-2xl bg-[#fffdf8] px-4 py-3 text-xs leading-5 text-[#806b6b]">
-                Configure <code>WHATSAPP_ACCESS_TOKEN</code> e <code>WHATSAPP_CATALOG_ID</code> no ambiente do servidor. <code>WHATSAPP_GRAPH_API_VERSION</code> é opcional (padrão v27.0). Reinicie a API após configurá-las.
+              <p className="mt-4 rounded-2xl bg-[#fff8e5] px-4 py-3 text-xs leading-5 text-[#806b6b]">
+                A integração não está ativa até as credenciais serem configuradas no backend. <code>WHATSAPP_GRAPH_API_VERSION</code> é opcional (padrão v27.0).
               </p>
             )}
           </section>
@@ -1639,7 +1687,7 @@ export default function AdminPage() {
                 {form.imageUrl ? (
                   <div className="rounded-2xl border border-[#eadbb1] bg-[#fffdf8] p-3">
                     <p className="mb-2 text-xs font-bold uppercase tracking-[0.16em] text-[#8d6f1d]">Pré-visualização</p>
-                    <img src={form.imageUrl} alt="Pré-visualização do produto" className="h-32 w-full rounded-xl object-contain" />
+                    <NextImage src={form.imageUrl} alt="Pré-visualização do produto" width={400} height={128} unoptimized className="h-32 w-full rounded-xl object-contain" />
                   </div>
                 ) : null}
 
@@ -1667,7 +1715,7 @@ export default function AdminPage() {
                       <div className="flex items-start justify-between gap-3">
                         <div>
                           <h3 className="text-lg font-semibold">{product.name}</h3>
-                          {product.imageUrl ? <img src={product.imageUrl} alt="" className="mt-3 h-20 w-20 rounded-xl object-cover" /> : null}
+                          {product.imageUrl ? <NextImage src={product.imageUrl} alt="" width={80} height={80} unoptimized className="mt-3 h-20 w-20 rounded-xl object-cover" /> : null}
                           <p className="mt-1 text-xs uppercase tracking-[0.18em] text-[#8a6a2d]">{product.category}</p>
                           <p className="mt-2 text-sm text-[#56484b]">{product.description}</p>
                           <div className="mt-3 flex gap-3 text-sm text-[#3a2d2e]">

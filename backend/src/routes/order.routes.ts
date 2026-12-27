@@ -11,6 +11,18 @@ import { enqueueOrderConfirmation } from "../services/notification.service.js";
 const router = Router();
 type ProductRecord = { id: string; name: string; price: Prisma.Decimal; stock: number };
 
+class InsufficientStockError extends Error {
+  statusCode = 409;
+
+  constructor(productName: string) {
+    super(`Estoque insuficiente para ${productName}.`);
+  }
+}
+
+class OrderStatusConflictError extends Error {
+  statusCode = 409;
+}
+
 const orderSchema = z.object({
   items: z.array(z.object({ productId: z.string().min(1), quantity: z.coerce.number().int().min(1) })).min(1),
   customerName: z.string().min(2),
@@ -25,7 +37,7 @@ const orderSchema = z.object({
   }).transform(() => "Rio de Janeiro").optional(),
   state: z.literal("RJ").default("RJ"),
   postalCode: z.string().min(5).optional(),
-  deliveryDate: z.string().optional(),
+  deliveryDate: z.iso.date().optional(),
   paymentMethod: z.enum(["PIX", "WHATSAPP", "PAYMENT_LINK"]),
   addressId: z.string().optional(),
 });
@@ -77,7 +89,6 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res, next) => {
     const productMap = new Map(products.map((product) => [product.id, product]));
     const lineItems = data.items.map((item) => {
       const product = productMap.get(item.productId)!;
-      if (product.stock < item.quantity) throw new Error(`Estoque insuficiente para ${product.name}.`);
       return { product, quantity: item.quantity };
     });
 
@@ -115,7 +126,11 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res, next) => {
     }
     const order = await prisma.$transaction(async (transaction) => {
       for (const item of lineItems) {
-        await transaction.product.update({ where: { id: item.product.id }, data: { stock: { decrement: item.quantity } } });
+        const stockUpdate = await transaction.product.updateMany({
+          where: { id: item.product.id, stock: { gte: item.quantity } },
+          data: { stock: { decrement: item.quantity } },
+        });
+        if (stockUpdate.count !== 1) throw new InsufficientStockError(item.product.name);
       }
       const createdOrder = await transaction.order.create({
         data: {
@@ -207,10 +222,46 @@ router.patch("/:id/status", requireAuth, requireAdmin, async (req, res, next) =>
       ]),
     }).parse(req.body);
 
-    const order = await prisma.order.update({
-      where: { id },
-      data: { status: status.status },
-      include: orderInclude,
+    const order = await prisma.$transaction(async (transaction) => {
+      const currentOrder = await transaction.order.findUnique({
+        where: { id },
+        select: { status: true },
+      });
+      if (!currentOrder) throw new OrderStatusConflictError("Pedido não encontrado.");
+      if (currentOrder.status === "CANCELLED" && status.status !== "CANCELLED") {
+        throw new OrderStatusConflictError("Um pedido cancelado não pode ser reaberto.");
+      }
+      if (currentOrder.status === "DELIVERED" && status.status === "CANCELLED") {
+        throw new OrderStatusConflictError("Um pedido entregue não pode ser cancelado.");
+      }
+
+      if (currentOrder.status !== status.status) {
+        const updated = await transaction.order.updateMany({
+          where: { id, status: currentOrder.status },
+          data: { status: status.status },
+        });
+        if (updated.count !== 1) {
+          throw new OrderStatusConflictError("O pedido foi alterado por outra operação. Atualize a página e tente novamente.");
+        }
+      }
+
+      if (currentOrder.status !== "CANCELLED" && status.status === "CANCELLED") {
+        const items = await transaction.orderItem.findMany({
+          where: { orderId: id },
+          select: { productId: true, quantity: true },
+        });
+        for (const item of items) {
+          await transaction.product.update({
+            where: { id: item.productId },
+            data: { stock: { increment: item.quantity } },
+          });
+        }
+      }
+
+      return transaction.order.findUniqueOrThrow({
+        where: { id },
+        include: orderInclude,
+      });
     });
 
     return res.json(order);

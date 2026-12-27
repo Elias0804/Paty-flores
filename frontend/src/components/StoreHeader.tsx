@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { cartCount } from "../lib/store";
@@ -47,7 +48,7 @@ export default function StoreHeader() {
     <header className="border-b border-[#eadbb1] bg-[#fffdf8]">
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-4 md:px-8">
         <Link href="/" className="flex items-center gap-3">
-          <img src="/logo-paty-flores.svg" alt="Paty Flores" className="h-12 w-12 object-contain" />
+          <Image src="/logo-paty-flores.svg" alt="Paty Flores" width={48} height={48} className="h-12 w-12 object-contain" />
           <span className="hidden text-sm font-semibold text-[#4c3b3d] sm:block">Flores para celebrar</span>
         </Link>
         <nav className="flex items-center gap-2 text-sm font-semibold text-[#4c3b3d] sm:gap-5">

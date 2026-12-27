@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { useEffect, useState, type CSSProperties } from "react";
 import { useRouter } from "next/navigation";
 import { addToCart, API_URL, cartCount, cartSubtotal, getCart, price, type CartItem, type Product } from "../lib/store";
@@ -254,9 +255,12 @@ export default function Home() {
           </div>
 
           <div className="relative flex items-center justify-center">
-            <img
+            <Image
               alt={storefrontSettings.brandName}
               src={storefrontSettings.heroImageUrl || "/logo-paty-flores.svg"}
+              width={720}
+              height={480}
+              unoptimized
               className="h-auto w-full max-w-[720px] drop-shadow-[0_25px_35px_rgba(77,47,26,0.18)]"
             />
           </div>
@@ -301,7 +305,7 @@ export default function Home() {
                 return (
                   <Link key={category.id} href={`/produtos?categoria=${encodeURIComponent(category.name)}`} className="rounded-[1.8rem] border border-[#ecdca6] bg-white p-5 shadow-[0_18px_40px_rgba(122,101,44,0.06)] transition hover:-translate-y-1">
                     {category.imageUrl ? (
-                      <img src={category.imageUrl} alt={category.name} className="h-36 w-full rounded-[1.3rem] object-cover" />
+                      <Image src={category.imageUrl} alt={category.name} width={600} height={144} unoptimized className="h-36 w-full rounded-[1.3rem] object-cover" />
                     ) : (
                       <div className={`h-36 rounded-[1.3rem] bg-gradient-to-br ${categoryAccents[index % categoryAccents.length]}`} />
                     )}
@@ -344,7 +348,7 @@ export default function Home() {
               {products.map((product, index) => (
                 <article key={product.id} className="overflow-hidden rounded-[1.8rem] border border-[#eadcb1] bg-white shadow-[0_18px_36px_rgba(78,63,36,0.06)]">
                   <Link href={`/produtos/${product.id}`} className={`flex h-52 items-center justify-center bg-gradient-to-br ${categoryAccents[index % categoryAccents.length]} p-6`}>
-                    <img src={product.imageUrl || "/logo-paty-flores.svg"} alt={product.name} className="max-h-full max-w-full object-contain" />
+                    <Image src={product.imageUrl || "/logo-paty-flores.svg"} alt={product.name} width={480} height={320} unoptimized className="max-h-full max-w-full object-contain" />
                   </Link>
                   <div className="p-5">
                     <div className="mb-3 flex items-center justify-between gap-3">

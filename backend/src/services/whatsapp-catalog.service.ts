@@ -37,7 +37,7 @@ type CatalogProduct = {
 type CatalogPage = {
   data?: CatalogProduct[];
   paging?: { cursors?: { after?: string } };
-  error?: { code?: number };
+  error?: { code?: number; message?: string };
 };
 
 type ImportedCatalogProduct = {
@@ -57,6 +57,7 @@ type ImportedCatalogProduct = {
 
 const PAGE_SIZE = 100;
 const MAX_CATALOG_PRODUCTS = 10_000;
+const MAX_CATALOG_ISSUES = 10;
 const DEFAULT_GRAPH_API_VERSION = "v27.0";
 const PRODUCT_FIELDS = [
   "id",
@@ -97,6 +98,7 @@ export function getWhatsAppCatalogStatus() {
   return {
     configured: missing.length === 0,
     missing,
+    apiVersion: process.env.WHATSAPP_GRAPH_API_VERSION?.trim() || DEFAULT_GRAPH_API_VERSION,
   };
 }
 
@@ -220,7 +222,10 @@ async function fetchCatalogProducts() {
     const result = await response.json() as CatalogPage;
     if (!response.ok) {
       const code = result.error?.code;
-      throw new Error(`A Meta Graph API recusou a leitura do catálogo (HTTP ${response.status}${code ? `, código ${code}` : ""}). Confira o token, as permissões e o ID do catálogo.`);
+      const details = result.error?.message?.trim();
+      throw new Error(
+        `A Meta Graph API recusou a leitura do catálogo (HTTP ${response.status}${code ? `, código ${code}` : ""})${details ? `: ${details}` : ""}. Confira o token, as permissões e o ID do catálogo.`,
+      );
     }
     if (!Array.isArray(result.data)) {
       throw new Error("A Meta Graph API retornou uma resposta de catálogo inválida.");
@@ -239,12 +244,75 @@ async function fetchCatalogProducts() {
     after = nextCursor;
   }
 
-  return products.map(mapCatalogProduct);
+  return products;
+}
+
+export function parseCatalogProducts(products: CatalogProduct[]) {
+  const parsed: ImportedCatalogProduct[] = [];
+  const skipped: { id: string | null; name: string | null; reason: string }[] = [];
+  const seenIds = new Set<string>();
+
+  for (const product of products) {
+    const id = typeof product.id === "string" ? product.id.trim() : null;
+    const name = typeof product.name === "string" ? product.name.trim() : null;
+    if (id && seenIds.has(id)) {
+      skipped.push({ id, name, reason: "ID duplicado no catálogo." });
+      continue;
+    }
+    if (id) seenIds.add(id);
+
+    try {
+      parsed.push(mapCatalogProduct(product));
+    } catch (error) {
+      skipped.push({
+        id,
+        name,
+        reason: error instanceof Error ? error.message : "Produto inválido no catálogo.",
+      });
+    }
+  }
+
+  return { parsed, skipped };
+}
+
+async function getCatalogInspection() {
+  const fetched = await fetchCatalogProducts();
+  const { parsed, skipped } = parseCatalogProducts(fetched);
+  const existing = parsed.length
+    ? await prisma.product.findMany({
+      where: { whatsappProductId: { in: parsed.map((product) => product.whatsappProductId) } },
+      select: { whatsappProductId: true },
+    })
+    : [];
+  const existingIds = new Set(existing.map((product) => product.whatsappProductId));
+  const newProducts = parsed.filter((product) => !existingIds.has(product.whatsappProductId)).length;
+
+  return {
+    total: fetched.length,
+    ready: parsed.length,
+    newProducts,
+    updatedProducts: parsed.length - newProducts,
+    skippedCount: skipped.length,
+    skipped: skipped.slice(0, MAX_CATALOG_ISSUES),
+  };
+}
+
+export async function previewWhatsAppCatalog() {
+  return getCatalogInspection();
 }
 
 export async function syncWhatsAppCatalog() {
-  const products = await fetchCatalogProducts();
-  if (products.length === 0) return { imported: 0, updated: 0, total: 0 };
+  const fetched = await fetchCatalogProducts();
+  const { parsed: products, skipped } = parseCatalogProducts(fetched);
+  if (products.length === 0) {
+    return {
+      imported: 0,
+      updated: 0,
+      total: fetched.length,
+      skippedCount: skipped.length,
+      skipped: skipped.slice(0, MAX_CATALOG_ISSUES),
+    };
+  }
 
   const result = await prisma.$transaction(async (transaction) => {
     const categoryNames = [...new Set(products.map((product) => product.category))];
@@ -312,8 +380,12 @@ export async function syncWhatsAppCatalog() {
     for (const priceChange of priceChanges) {
       await enqueuePriceChangeNotifications(transaction, priceChange);
     }
-    return { imported: createResult.count, updated, total: products.length };
+    return { imported: createResult.count, updated, total: fetched.length };
   }, { timeout: 120_000 });
 
-  return result;
+  return {
+    ...result,
+    skippedCount: skipped.length,
+    skipped: skipped.slice(0, MAX_CATALOG_ISSUES),
+  };
 }

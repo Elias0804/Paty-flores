@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { FormEvent, startTransition, useEffect, useMemo, useState } from "react";
 import StoreHeader from "../../components/StoreHeader";
@@ -381,7 +382,7 @@ export default function AccountPage() {
                 {filteredProducts.map((product) => (
                   <article key={product.id} className="overflow-hidden rounded-[24px] border border-[#eadbb1] bg-white shadow-sm">
                     <Link href={`/produtos/${product.id}`} className="flex h-48 items-center justify-center bg-[#fff8e5] p-6">
-                      <img src={product.imageUrl || "/logo-paty-flores.svg"} alt={product.name} className="max-h-full max-w-full object-contain" />
+                      <Image src={product.imageUrl || "/logo-paty-flores.svg"} alt={product.name} width={480} height={240} unoptimized className="max-h-full max-w-full object-contain" />
                     </Link>
                     <div className="p-5">
                       <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#a47a16]">{product.category}</p>
