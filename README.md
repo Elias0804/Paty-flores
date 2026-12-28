@@ -37,5 +37,6 @@ Veja o [guia de configuração e importação do catálogo](./docs/INTEGRACAO_WH
 
 - Pedidos online são aceitos das 8h às 17h no fuso `America/Sao_Paulo`.
 - Entregas exigem taxa configurada para rua ou bairro; retirada na loja não tem taxa.
+- No checkout, o cliente pode distribuir os itens entre endereços salvos, personalizar a mensagem de cada presente e pagar uma taxa fixa de R$ 5,00 por destinatário marcado como presente.
 - Notificações por e-mail e WhatsApp são opcionais e dependem das variáveis SMTP/Meta descritas em `backend/.env.example`.
 - Aplique migrations antes de atualizar uma instalação existente.

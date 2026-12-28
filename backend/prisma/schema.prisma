@@ -176,8 +176,11 @@ model Order {
   neighborhood  String
   city          String
   postalCode    String
+  recipientName String?
   recipientMessage String?
   anonymousGift    Boolean  @default(false)
+  giftFee       Decimal     @default(0) @db.Decimal(10, 2)
+  orderGroupId  String?
   deliveryDate  DateTime?
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
@@ -186,6 +189,7 @@ model Order {
   items OrderItem[]
 
   @@index([userId, createdAt])
+  @@index([orderGroupId])
   @@map("orders")
 }
 

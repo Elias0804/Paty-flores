@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { randomUUID } from "node:crypto";
 import { Prisma } from "../../generated/prisma/index.js";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
@@ -6,6 +7,7 @@ import { requireAdmin, requireAuth, type AuthenticatedRequest } from "../middlew
 import { calculateShipping, findDeliveryExclusion } from "../utils/shipping.js";
 import { getRouteId } from "../utils/route-param.js";
 import { defaultStorefront, parseStorefrontSettings } from "../utils/storefront-settings.js";
+import { getOrderAllocationError } from "../utils/order-allocation.js";
 import { enqueueOrderConfirmation } from "../services/notification.service.js";
 
 const router = Router();
@@ -25,6 +27,13 @@ class OrderStatusConflictError extends Error {
 
 const orderSchema = z.object({
   items: z.array(z.object({ productId: z.string().min(1), quantity: z.coerce.number().int().min(1) })).min(1),
+  recipients: z.array(z.object({
+    addressId: z.string().min(1),
+    items: z.array(z.object({ productId: z.string().min(1), quantity: z.coerce.number().int().min(1) })).min(1),
+    gift: z.boolean(),
+    recipientMessage: z.string().trim().max(500).optional(),
+    anonymousGift: z.boolean().optional(),
+  })).min(1).optional(),
   customerName: z.string().min(2),
   customerEmail: z.email().transform((email) => email.trim().toLowerCase()),
   phone: z.string().min(8),
@@ -40,6 +49,16 @@ const orderSchema = z.object({
   deliveryDate: z.iso.date().optional(),
   paymentMethod: z.enum(["PIX", "WHATSAPP", "PAYMENT_LINK"]),
   addressId: z.string().optional(),
+}).superRefine((data, context) => {
+  if (data.recipients && data.fulfillmentMethod !== "DELIVERY") {
+    context.addIssue({ code: "custom", message: "A seleção de destinatários está disponível somente para entregas." });
+  }
+  for (const recipient of data.recipients ?? []) {
+    if (!recipient.gift && (recipient.recipientMessage?.trim() || recipient.anonymousGift)) {
+      context.addIssue({ code: "custom", message: "Opções de presente exigem que o envio seja marcado como presente." });
+      break;
+    }
+  }
 });
 
 const orderInclude = { items: true, user: { select: { id: true, name: true, email: true } } } as const;
@@ -59,6 +78,124 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res, next) => {
       return res.status(403).json({ message: "Os pedidos online são recebidos das 8h às 17h, horário de Brasília. A loja física funciona 24 horas." });
     }
     const data = orderSchema.parse(req.body);
+    if (data.recipients) {
+      const allocationError = getOrderAllocationError(data.items, data.recipients);
+      if (allocationError) return res.status(422).json({ message: allocationError });
+      const expectedQuantities = new Map<string, number>();
+      for (const item of data.items) {
+        expectedQuantities.set(item.productId, item.quantity);
+      }
+
+      const addressIds = data.recipients.map((recipient) => recipient.addressId);
+      const allocatedItems = new Map<string, Map<string, number>>();
+      for (const recipient of data.recipients) {
+        const recipientItems = new Map<string, number>();
+        for (const item of recipient.items) {
+          recipientItems.set(item.productId, item.quantity);
+        }
+        allocatedItems.set(recipient.addressId, recipientItems);
+      }
+
+      const addresses = await prisma.address.findMany({
+        where: { id: { in: addressIds }, userId: req.user!.id },
+      });
+      if (addresses.length !== addressIds.length) {
+        return res.status(404).json({ message: "Um ou mais endereços não foram encontrados." });
+      }
+      const productIds = Array.from(expectedQuantities.keys());
+      const products = await prisma.product.findMany({ where: { id: { in: productIds } } }) as ProductRecord[];
+      if (products.length !== productIds.length) {
+        return res.status(404).json({ message: "Um ou mais produtos não foram encontrados." });
+      }
+
+      const addressMap = new Map(addresses.map((address) => [address.id, address]));
+      const productMap = new Map(products.map((product) => [product.id, product]));
+      const preparedRecipients: {
+        address: (typeof addresses)[number];
+        lineItems: { product: ProductRecord; quantity: number }[];
+        subtotal: number;
+        deliveryFee: number;
+        giftFee: number;
+        recipientMessage: string | null;
+        anonymousGift: boolean;
+      }[] = [];
+      for (const recipient of data.recipients) {
+        const address = addressMap.get(recipient.addressId)!;
+        const recipientItems = allocatedItems.get(recipient.addressId)!;
+        const lineItems = Array.from(recipientItems, ([productId, quantity]) => ({
+          product: productMap.get(productId)!,
+          quantity,
+        }));
+        const subtotal = lineItems.reduce((sum, item) => sum + Number(item.product.price) * item.quantity, 0);
+        const exclusion = await findDeliveryExclusion(address.neighborhood, address.street);
+        if (exclusion) {
+          return res.status(422).json({ message: `Não realizamos entregas para ${exclusion.location}. Escolha outro endereço ou fale com a equipe.` });
+        }
+        const shipping = await calculateShipping(address.neighborhood, address.street);
+        if (!shipping) {
+          return res.status(422).json({ message: `Ainda não há taxa cadastrada para o endereço de ${address.recipientName}. Fale com a loja para confirmar a entrega.` });
+        }
+        preparedRecipients.push({
+          address,
+          lineItems,
+          subtotal,
+          deliveryFee: shipping.fee,
+          giftFee: recipient.gift ? 5 : 0,
+          recipientMessage: recipient.gift ? recipient.recipientMessage?.trim() || null : null,
+          anonymousGift: recipient.gift && (recipient.anonymousGift ?? false),
+        });
+      }
+
+      const orderGroupId = randomUUID();
+      const orders = await prisma.$transaction(async (transaction) => {
+        for (const [productId, quantity] of expectedQuantities) {
+          const product = productMap.get(productId)!;
+          const stockUpdate = await transaction.product.updateMany({
+            where: { id: productId, stock: { gte: quantity } },
+            data: { stock: { decrement: quantity } },
+          });
+          if (stockUpdate.count !== 1) throw new InsufficientStockError(product.name);
+        }
+        const createdOrders = [];
+        for (const recipient of preparedRecipients) {
+          const createdOrder = await transaction.order.create({
+            data: {
+              userId: req.user!.id,
+              customerName: data.customerName,
+              customerEmail: data.customerEmail,
+              phone: data.phone,
+              fulfillmentMethod: "DELIVERY",
+              address: recipient.address.street,
+              addressNumber: recipient.address.number,
+              neighborhood: recipient.address.neighborhood,
+              city: recipient.address.city,
+              postalCode: recipient.address.postalCode,
+              recipientName: recipient.address.recipientName,
+              recipientMessage: recipient.recipientMessage,
+              anonymousGift: recipient.anonymousGift,
+              giftFee: recipient.giftFee,
+              orderGroupId,
+              deliveryDate: data.deliveryDate ? new Date(`${data.deliveryDate}T12:00:00`) : null,
+              paymentMethod: data.paymentMethod,
+              subtotal: recipient.subtotal,
+              deliveryFee: recipient.deliveryFee,
+              total: recipient.subtotal + Number(recipient.deliveryFee) + recipient.giftFee,
+              items: { create: recipient.lineItems.map(({ product, quantity }) => ({
+                productId: product.id,
+                name: product.name,
+                price: product.price,
+                quantity,
+              })) },
+            },
+            include: orderInclude,
+          });
+          await enqueueOrderConfirmation(transaction, createdOrder);
+          createdOrders.push(createdOrder);
+        }
+        return createdOrders;
+      });
+      return res.status(201).json({ orders });
+    }
     const storefrontRecord = await prisma.storeSettings.findUnique({ where: { id: "store" } });
     const settings = storefrontRecord ? parseStorefrontSettings(storefrontRecord.content) : defaultStorefront;
     let savedAddress = null;
@@ -144,6 +281,7 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res, next) => {
           neighborhood: shippingAddress.neighborhood,
           city: shippingAddress.city,
           postalCode: shippingAddress.postalCode,
+          recipientName: savedAddress?.recipientName ?? null,
           paymentMethod: data.paymentMethod,
           recipientMessage: data.fulfillmentMethod === "DELIVERY" ? savedAddress?.recipientMessage ?? null : null,
           anonymousGift: data.fulfillmentMethod === "DELIVERY" ? savedAddress?.anonymousGift ?? false : false,
@@ -189,7 +327,13 @@ router.get("/:id", requireAuth, async (req: AuthenticatedRequest, res, next) => 
       return res.status(404).json({ message: "Pedido não encontrado." });
     }
 
-    return res.json(order);
+    if (!order.orderGroupId) return res.json(order);
+    const relatedOrders = await prisma.order.findMany({
+      where: { userId: order.userId, orderGroupId: order.orderGroupId },
+      orderBy: { createdAt: "asc" },
+      include: orderInclude,
+    });
+    return res.json({ ...order, relatedOrders });
   } catch (error) {
     return next(error);
   }

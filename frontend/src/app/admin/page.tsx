@@ -33,8 +33,10 @@ type AdminOrder = {
   createdAt: string;
   customerName: string;
   customerEmail: string;
+  recipientName?: string | null;
   recipientMessage?: string | null;
   anonymousGift?: boolean;
+  giftFee?: number | string;
   items: { id: string; name: string; quantity: number }[];
 };
 
@@ -1078,8 +1080,8 @@ export default function AdminPage() {
               {orders.length === 0 ? <p className="rounded-2xl bg-[#fffdf8] p-4 text-sm text-[#806b6b]">Ainda não existem pedidos registrados.</p> : orders.map((order) => (
                 <div key={order.id} className="flex flex-col gap-3 rounded-2xl border border-[#eadbb1] p-4 md:flex-row md:items-center md:justify-between">
                   <div>
-                    <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#8d6f1d]">#{order.id.slice(-8)} · {order.anonymousGift ? "Presente anônimo" : order.customerName}</p>
-                    <p className="mt-1 text-sm text-[#806b6b]">{order.customerEmail} · {order.items.reduce((total, item) => total + item.quantity, 0)} itens · R$ {Number(order.total).toFixed(2).replace(".", ",")} · {order.fulfillmentMethod === "PICKUP" ? "retirada" : "entrega"} · {order.paymentMethod ?? "pagamento pendente"}</p>
+                    <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#8d6f1d]">#{order.id.slice(-8)} · {order.anonymousGift ? "Presente anônimo" : order.recipientName ? `Para ${order.recipientName}` : order.customerName}</p>
+                    <p className="mt-1 text-sm text-[#806b6b]">{order.customerEmail} · {order.items.reduce((total, item) => total + item.quantity, 0)} itens · R$ {Number(order.total).toFixed(2).replace(".", ",")}{Number(order.giftFee) > 0 ? ` (inclui presente de R$ ${Number(order.giftFee).toFixed(2).replace(".", ",")})` : ""} · {order.fulfillmentMethod === "PICKUP" ? "retirada" : "entrega"} · {order.paymentMethod ?? "pagamento pendente"}</p>
                     {order.recipientMessage && <p className="mt-2 max-w-xl rounded-xl bg-[#fff8e5] px-3 py-2 text-xs text-[#806b6b]"><strong>Mensagem:</strong> {order.recipientMessage}</p>}
                   </div>
                   <select value={order.status} onChange={(event) => updateOrderStatus(order.id, event.target.value)} className="rounded-xl border border-[#eadbb1] bg-[#fffdf8] px-3 py-2 text-sm font-semibold"><option value="PENDING">Recebido</option><option value="CONFIRMED">Confirmado</option><option value="PREPARING">Em preparo</option><option value="OUT_FOR_DELIVERY">A caminho</option><option value="DELIVERED">Entregue</option><option value="CANCELLED">Cancelado</option></select>

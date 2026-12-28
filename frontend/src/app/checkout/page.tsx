@@ -1,13 +1,33 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, startTransition, useCallback, useEffect, useRef, useState } from "react";
+import { FormEvent, startTransition, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import StoreHeader from "../../components/StoreHeader";
 import { API_URL, cartSubtotal, getCart, price, saveCart, type CartItem } from "../../lib/store";
 import { DEFAULT_STOREFRONT_SETTINGS, type StorefrontSettings } from "../../lib/storefront";
 
 const paymentOptions: [string, string][] = [["PIX", "Pix"], ["WHATSAPP", "Pagar pelo WhatsApp"], ["PAYMENT_LINK", "Link de pagamento"]];
+const GIFT_FEE = 5;
+
+type SavedAddress = {
+  id: string;
+  label: string;
+  recipientName: string;
+  street: string;
+  number: string;
+  complement?: string | null;
+  neighborhood: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  recipientMessage?: string | null;
+  anonymousGift?: boolean;
+};
+
+type GiftOptions = { gift: boolean; recipientMessage: string; anonymousGift: boolean };
+type DeliveryQuote = { fee?: number; error?: string };
+type DeliveryQuoteResult = { key: string; values: Record<string, DeliveryQuote> };
 
 function isOnlineOrderingOpen() {
   const hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Sao_Paulo", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
@@ -16,36 +36,30 @@ function isOnlineOrderingOpen() {
 
 export default function CheckoutPage() {
   const router = useRouter();
-  const quoteVersion = useRef(0);
   const [items, setItems] = useState<CartItem[]>([]);
   const [user, setUser] = useState<{ name: string; email: string; whatsappNumber?: string | null } | null>(null);
-  const [deliveryFee, setDeliveryFee] = useState<number | null>(null);
+  const [addresses, setAddresses] = useState<SavedAddress[]>([]);
+  const [selectedAddressIds, setSelectedAddressIds] = useState<string[]>([]);
+  const [assignments, setAssignments] = useState<Record<string, Record<string, number>>>({});
+  const [giftOptions, setGiftOptions] = useState<Record<string, GiftOptions>>({});
+  const [deliveryQuotes, setDeliveryQuotes] = useState<DeliveryQuoteResult | null>(null);
+  const [quoteRefresh, setQuoteRefresh] = useState(0);
   const [fulfillmentMethod, setFulfillmentMethod] = useState<"DELIVERY" | "PICKUP">("DELIVERY");
   const [storefront, setStorefront] = useState<StorefrontSettings>(DEFAULT_STOREFRONT_SETTINGS);
   const [onlineOrderOpen, setOnlineOrderOpen] = useState(true);
-  const [shippingMessage, setShippingMessage] = useState("");
-  const [shippingLoading, setShippingLoading] = useState(false);
-  const [cepStatus, setCepStatus] = useState<"idle" | "loading" | "valid" | "invalid">("idle");
-  const [cepMessage, setCepMessage] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [form, setForm] = useState({
     name: "",
     email: "",
     phone: "",
-    address: "",
-    number: "",
-    neighborhood: "",
-    city: "Rio de Janeiro",
-    state: "RJ",
-    postalCode: "",
     deliveryDate: "",
     paymentMethod: "PIX",
   });
-
   useEffect(() => {
     const currentItems = getCart();
     const stored = localStorage.getItem("paty_user");
+    const token = localStorage.getItem("paty_token");
     startTransition(() => {
       setItems(currentItems);
       if (stored) {
@@ -54,6 +68,20 @@ export default function CheckoutPage() {
         setForm((current) => ({ ...current, name: currentUser.name, email: currentUser.email, phone: currentUser.whatsappNumber ?? "" }));
       }
     });
+    if (token) {
+      fetch(`${API_URL}/api/addresses`, { headers: { Authorization: `Bearer ${token}` } })
+        .then(async (response) => {
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.message || "Não foi possível carregar seus endereços.");
+          setAddresses(result);
+          setGiftOptions(Object.fromEntries((result as SavedAddress[]).map((address) => [address.id, {
+            gift: false,
+            recipientMessage: address.recipientMessage ?? "",
+            anonymousGift: address.anonymousGift ?? false,
+          }])));
+        })
+        .catch((loadError: unknown) => setError(loadError instanceof Error ? loadError.message : "Não foi possível carregar seus endereços."));
+    }
     fetch(`${API_URL}/api/storefront`)
       .then(async (response) => {
         const result = await response.json();
@@ -71,111 +99,88 @@ export default function CheckoutPage() {
 
   function change(field: string, value: string) {
     setForm((current) => ({ ...current, [field]: value }));
-    if (["address", "number", "neighborhood", "city", "state", "postalCode"].includes(field)) {
-      quoteVersion.current += 1;
-      setDeliveryFee(null);
-      setShippingMessage("");
-      setShippingLoading(false);
-    }
   }
 
-  async function validateCheckoutPostalCode(postalCode: string) {
-    const cleanedPostalCode = postalCode.replace(/\D/g, "");
-    if (cleanedPostalCode.length !== 8) {
-      setCepStatus("invalid");
-      setCepMessage("Informe um CEP válido com 8 dígitos.");
-      return;
-    }
-
-    setCepStatus("loading");
-    setCepMessage("Validando CEP...");
-    try {
-      const response = await fetch(`${API_URL}/api/addresses/validate-cep`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ postalCode: cleanedPostalCode }),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.message || "CEP não encontrado.");
-
-      setForm((current) => ({
-        ...current,
-        postalCode: result.postalCode,
-        address: result.street || current.address,
-        neighborhood: result.neighborhood || current.neighborhood,
-        city: "Rio de Janeiro",
-        state: "RJ",
-      }));
-      setCepStatus("valid");
-      setCepMessage("CEP válido. Os dados do endereço foram preenchidos.");
-    } catch (validateError) {
-      setCepStatus("invalid");
-      setCepMessage(validateError instanceof Error ? validateError.message : "Não foi possível validar o CEP.");
-    }
-  }
-
-  const canQuote = Boolean(
-    fulfillmentMethod === "DELIVERY"
-    &&
-    form.address.trim()
-    && form.number.trim()
-    && form.neighborhood.trim().length >= 2
-    && form.city === "Rio de Janeiro"
-    && form.postalCode.trim().length >= 5,
-  );
-
-  const quoteDelivery = useCallback(async () => {
-    const token = localStorage.getItem("paty_token");
-    if (!token) {
-      router.push("/login");
-      return;
-    }
-    if (!canQuote) {
-      setError("Preencha rua, número, bairro e CEP para calcular a taxa.");
-      return;
-    }
-
-    const requestVersion = ++quoteVersion.current;
-    setShippingLoading(true);
-    setError("");
-    setShippingMessage("");
-    try {
-      const response = await fetch(`${API_URL}/api/addresses/quote`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          street: form.address,
-          number: form.number,
-          neighborhood: form.neighborhood,
-          city: form.city,
-          state: form.state.toUpperCase(),
-          postalCode: form.postalCode,
-        }),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.message || "Não foi possível calcular a taxa de entrega.");
-      if (requestVersion !== quoteVersion.current) return;
-
-      setDeliveryFee(Number(result.fee));
-      const locationType = result.method === "street" ? "rua" : "bairro";
-      setShippingMessage(`Taxa definida pela loja para ${result.location} (${locationType}): ${price(result.fee)}.`);
-    } catch (quoteError) {
-      if (requestVersion !== quoteVersion.current) return;
-      setDeliveryFee(null);
-      setError(quoteError instanceof Error ? quoteError.message : "Não foi possível calcular a taxa de entrega.");
-    } finally {
-      if (requestVersion === quoteVersion.current) setShippingLoading(false);
-    }
-  }, [canQuote, form.address, form.city, form.neighborhood, form.number, form.postalCode, form.state, router]);
+  const selectedAddresses = addresses.filter((address) => selectedAddressIds.includes(address.id));
+  const deliveryQuoteKey = JSON.stringify([
+    quoteRefresh,
+    fulfillmentMethod,
+    selectedAddresses.map((address) => [
+      address.id,
+      address.street,
+      address.number,
+      address.neighborhood,
+      address.city,
+      address.state,
+      address.postalCode,
+    ]),
+  ]);
+  const activeDeliveryQuotes = deliveryQuotes?.key === deliveryQuoteKey ? deliveryQuotes.values : {};
 
   useEffect(() => {
-    if (fulfillmentMethod !== "DELIVERY" || !canQuote) return;
-    const timer = window.setTimeout(() => void quoteDelivery(), 500);
-    return () => {
-      window.clearTimeout(timer);
-      quoteVersion.current += 1;
-    };
-  }, [canQuote, fulfillmentMethod, quoteDelivery]);
+    if (fulfillmentMethod !== "DELIVERY" || selectedAddressIds.length === 0) return;
+    const token = localStorage.getItem("paty_token");
+    if (!token) return;
+    let active = true;
+    Promise.all(selectedAddressIds.map(async (id) => {
+      const address = addresses.find((savedAddress) => savedAddress.id === id);
+      if (!address) return [id, { error: "Endereço não encontrado." }] as const;
+      try {
+        const response = await fetch(`${API_URL}/api/addresses/quote`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify(address),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message || "Não foi possível calcular a entrega.");
+        return [id, { fee: Number(result.fee) }] as const;
+      } catch (quoteError) {
+        return [id, { error: quoteError instanceof Error ? quoteError.message : "Não foi possível calcular a entrega." }] as const;
+      }
+    })).then((quotes) => {
+      if (active) setDeliveryQuotes({ key: deliveryQuoteKey, values: Object.fromEntries(quotes) });
+    });
+    return () => { active = false; };
+  }, [addresses, deliveryQuoteKey, fulfillmentMethod, quoteRefresh, selectedAddressIds]);
+
+  const allocationIsComplete = selectedAddresses.length > 0
+    && selectedAddresses.every((address) => items.some((item) => (assignments[address.id]?.[item.id] ?? 0) > 0))
+    && items.every((item) => selectedAddresses.reduce(
+      (sum, address) => sum + (assignments[address.id]?.[item.id] ?? 0),
+      0,
+    ) === item.quantity);
+  const recipientDeliveryFee = selectedAddresses.reduce((sum, address) => sum + (activeDeliveryQuotes[address.id]?.fee ?? 0), 0);
+  const giftFee = selectedAddresses.reduce((sum, address) => sum + (giftOptions[address.id]?.gift ? GIFT_FEE : 0), 0);
+  const quotesAreReady = selectedAddresses.length > 0 && selectedAddresses.every((address) =>
+    activeDeliveryQuotes[address.id]?.fee !== undefined && !activeDeliveryQuotes[address.id]?.error,
+  );
+  const finalTotal = fulfillmentMethod === "PICKUP" ? subtotal : subtotal + recipientDeliveryFee + giftFee;
+
+  function toggleAddress(addressId: string, checked: boolean) {
+    setSelectedAddressIds((current) => checked
+      ? [...current, addressId]
+      : current.filter((id) => id !== addressId));
+    setQuoteRefresh((current) => current + 1);
+    if (checked) {
+      setAssignments((current) => ({
+        ...current,
+        [addressId]: current[addressId] ?? Object.fromEntries(items.map((item) => [item.id, 0])),
+      }));
+    }
+    setError("");
+  }
+
+  function updateAssignment(addressId: string, productId: string, quantity: number) {
+    const cartItem = items.find((item) => item.id === productId);
+    if (!cartItem) return;
+    setAssignments((current) => ({
+      ...current,
+      [addressId]: {
+        ...current[addressId],
+        [productId]: Math.max(0, Math.min(cartItem.quantity, quantity || 0)),
+      },
+    }));
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -188,8 +193,16 @@ export default function CheckoutPage() {
       setError("Os pedidos online são recebidos das 8h às 17h, horário de Brasília. A loja física funciona 24 horas.");
       return;
     }
-    if (fulfillmentMethod === "DELIVERY" && deliveryFee === null) {
-      setError("Calcule a taxa de entrega pelo bairro antes de confirmar o pedido.");
+    if (fulfillmentMethod === "DELIVERY" && selectedAddressIds.length === 0) {
+      setError("Escolha ao menos um endereço salvo para a entrega.");
+      return;
+    }
+    if (fulfillmentMethod === "DELIVERY" && !allocationIsComplete) {
+      setError("Distribua todas as quantidades. Cada endereço selecionado precisa receber ao menos um produto.");
+      return;
+    }
+    if (fulfillmentMethod === "DELIVERY" && !quotesAreReady) {
+      setError("Confirme a taxa de entrega de cada endereço antes de finalizar.");
       return;
     }
 
@@ -206,12 +219,17 @@ export default function CheckoutPage() {
           phone: form.phone,
           fulfillmentMethod,
           ...(fulfillmentMethod === "DELIVERY" ? {
-            address: form.address,
-            addressNumber: form.number,
-            neighborhood: form.neighborhood,
-            city: form.city,
-            state: form.state.toUpperCase(),
-            postalCode: form.postalCode,
+            recipients: selectedAddresses.map((address) => ({
+              addressId: address.id,
+              items: items
+                .map((item) => ({ productId: item.id, quantity: assignments[address.id]?.[item.id] ?? 0 }))
+                .filter((item) => item.quantity > 0),
+              gift: giftOptions[address.id]?.gift ?? false,
+              ...(giftOptions[address.id]?.gift ? {
+                recipientMessage: giftOptions[address.id]?.recipientMessage ?? "",
+                anonymousGift: giftOptions[address.id]?.anonymousGift ?? false,
+              } : {}),
+            })),
           } : {}),
           deliveryDate: form.deliveryDate || undefined,
           paymentMethod: form.paymentMethod,
@@ -220,15 +238,15 @@ export default function CheckoutPage() {
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || "Não foi possível criar o pedido.");
       saveCart([]);
-      router.push(`/pedido/${result.id}`);
+      const firstOrderId = result.orders?.[0]?.id ?? result.id;
+      if (!firstOrderId) throw new Error("Os pedidos foram criados, mas não foi possível abrir o resumo.");
+      router.push(`/pedido/${firstOrderId}`);
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "Não foi possível criar o pedido.");
     } finally {
       setLoading(false);
     }
   }
-
-  const finalDeliveryFee = fulfillmentMethod === "PICKUP" ? 0 : deliveryFee;
 
   if (!items.length) {
     return (
@@ -288,11 +306,8 @@ export default function CheckoutPage() {
                       name="fulfillment"
                       checked={fulfillmentMethod === method}
                       onChange={() => {
-                        quoteVersion.current += 1;
                         setFulfillmentMethod(method);
-                        setDeliveryFee(null);
-                        setShippingMessage("");
-                        setShippingLoading(false);
+                        setQuoteRefresh((current) => current + 1);
                         setError("");
                       }}
                       className="mr-2"
@@ -304,7 +319,7 @@ export default function CheckoutPage() {
             </div>
 
             <div className="rounded-[24px] border border-[#eadbb1] bg-white p-6">
-              <h2 className="text-xl font-semibold">{fulfillmentMethod === "PICKUP" ? "Endereço para retirada" : "Endereço de entrega"}</h2>
+              <h2 className="text-xl font-semibold">{fulfillmentMethod === "PICKUP" ? "Endereço para retirada" : "Destinatários e presentes"}</h2>
               {fulfillmentMethod === "PICKUP" ? (
                 <div className="mt-4 rounded-2xl bg-[#fff8e5] p-4 text-sm leading-6">
                   <p className="font-semibold">{storefront.storeAddress}</p>
@@ -314,53 +329,110 @@ export default function CheckoutPage() {
                   {storefront.mapsUrl && <a href={storefront.mapsUrl} target="_blank" rel="noreferrer" className="mt-2 inline-block font-bold text-[#8d6f1d] underline">Abrir localização no mapa</a>}
                 </div>
               ) : (
-              <div className="mt-5 grid gap-4 sm:grid-cols-2">
-                <label className="text-sm font-semibold sm:col-span-2">Rua
-                  <input required value={form.address} onChange={(event) => change("address", event.target.value)} className="mt-2 w-full rounded-xl border border-[#eadbb1] px-4 py-3" />
-                </label>
-                <label className="text-sm font-semibold">Número
-                  <input required value={form.number} onChange={(event) => change("number", event.target.value)} className="mt-2 w-full rounded-xl border border-[#eadbb1] px-4 py-3" />
-                </label>
-                <label className="text-sm font-semibold">Bairro
-                  <input required minLength={2} value={form.neighborhood} onChange={(event) => change("neighborhood", event.target.value)} className="mt-2 w-full rounded-xl border border-[#eadbb1] px-4 py-3" />
-                </label>
-                <label className="text-sm font-semibold">Cidade
-                  <input required value="Rio de Janeiro" readOnly className="mt-2 w-full cursor-not-allowed rounded-xl border border-[#eadbb1] bg-[#f7f4f0] px-4 py-3" />
-                </label>
-                <label className="text-sm font-semibold">CEP
-                  <input
-                    required
-                    minLength={8}
-                    maxLength={9}
-                    inputMode="numeric"
-                    value={form.postalCode}
-                    onChange={(event) => {
-                      const postalCode = event.target.value.replace(/\D/g, "").slice(0, 8);
-                      change("postalCode", postalCode.replace(/^(\d{5})(\d{3})$/, "$1-$2"));
-                      setCepStatus("idle");
-                      setCepMessage("");
-                    }}
-                    onBlur={(event) => void validateCheckoutPostalCode(event.target.value)}
-                    placeholder="00000-000"
-                    className="mt-2 w-full rounded-xl border border-[#eadbb1] px-4 py-3"
-                  />
-                  {cepMessage && (
-                    <span className={`mt-2 block text-xs ${cepStatus === "valid" ? "text-[#355b31]" : cepStatus === "loading" ? "text-[#6a5555]" : "text-[#9b3b32]"}`} role="status">
-                      {cepMessage}
-                    </span>
+                <div className="mt-4 space-y-4">
+                  <p className="text-sm text-[#6a5555]">Escolha um ou mais endereços salvos e distribua entre eles as quantidades do carrinho.</p>
+                  {addresses.length === 0 ? (
+                    <div className="rounded-xl bg-[#fff8e5] p-4 text-sm">
+                      <p>Você ainda não tem endereços salvos.</p>
+                      <Link href="/conta" className="mt-2 inline-block font-bold text-[#8d6f1d] underline">Adicionar destinatários na minha conta</Link>
+                    </div>
+                  ) : addresses.map((address) => {
+                    const selected = selectedAddressIds.includes(address.id);
+                    const gift = giftOptions[address.id]?.gift ?? false;
+                    const quote = activeDeliveryQuotes[address.id];
+                    return (
+                      <div key={address.id} className={`rounded-2xl border p-4 ${selected ? "border-[#c69d2f] bg-[#fffdf8]" : "border-[#eadbb1]"}`}>
+                        <label className="flex cursor-pointer items-start gap-3">
+                          <input type="checkbox" checked={selected} onChange={(event) => toggleAddress(address.id, event.target.checked)} className="mt-1 h-4 w-4" />
+                          <span className="text-sm">
+                            <strong>{address.label} · {address.recipientName}</strong>
+                            <span className="mt-1 block text-[#6a5555]">{address.street}, {address.number}{address.complement ? `, ${address.complement}` : ""}<br />{address.neighborhood}, {address.city} · CEP {address.postalCode}</span>
+                          </span>
+                        </label>
+                        {selected && (
+                          <div className="mt-4 border-t border-[#eadbb1] pt-4">
+                            <p className="text-sm font-semibold">Produtos para {address.recipientName}</p>
+                            <div className="mt-3 space-y-3">
+                              {items.map((item) => {
+                                const allocated = selectedAddresses.reduce((sum, selectedAddress) => sum + (assignments[selectedAddress.id]?.[item.id] ?? 0), 0);
+                                return (
+                                  <label key={item.id} className="flex items-center justify-between gap-3 text-sm">
+                                    <span>{item.name}<span className="ml-2 text-xs text-[#806b6b]">({allocated}/{item.quantity} distribuídos)</span></span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={item.quantity}
+                                      step={1}
+                                      value={assignments[address.id]?.[item.id] ?? 0}
+                                      onChange={(event) => updateAssignment(address.id, item.id, Number(event.target.value))}
+                                      className="w-20 rounded-lg border border-[#eadbb1] px-2 py-1 text-center"
+                                      aria-label={`Quantidade de ${item.name} para ${address.recipientName}`}
+                                    />
+                                  </label>
+                                );
+                              })}
+                            </div>
+                            <p className={`mt-3 text-xs ${quote?.error ? "text-[#9b3b32]" : "text-[#6a5555]"}`} role={quote?.error ? "alert" : "status"}>
+                              {quote?.error ? quote.error : quote?.fee !== undefined ? `Entrega: ${price(quote.fee)}` : "Calculando a entrega..."}
+                            </p>
+                            {quote?.error && <button type="button" onClick={() => setQuoteRefresh((current) => current + 1)} className="mt-2 text-xs font-bold text-[#8d6f1d] underline">Tentar calcular novamente</button>}
+                            <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-xl border border-[#eadbb1] p-3 text-sm">
+                              <input
+                                type="checkbox"
+                                checked={gift}
+                                onChange={(event) => setGiftOptions((current) => ({
+                                  ...current,
+                                  [address.id]: { ...current[address.id], gift: event.target.checked },
+                                }))}
+                                className="mt-1 h-4 w-4"
+                              />
+                              <span><strong>Enviar como presente (+ {price(GIFT_FEE)})</strong><span className="mt-1 block text-xs text-[#6a5555]">A taxa é cobrada uma vez para este endereço.</span></span>
+                            </label>
+                            {gift && (
+                              <div className="mt-3 space-y-3">
+                                <label className="block text-sm font-semibold">Mensagem para {address.recipientName}
+                                  <textarea
+                                    maxLength={500}
+                                    rows={3}
+                                    value={giftOptions[address.id]?.recipientMessage ?? ""}
+                                    onChange={(event) => setGiftOptions((current) => ({
+                                      ...current,
+                                      [address.id]: { ...current[address.id], recipientMessage: event.target.value },
+                                    }))}
+                                    placeholder="Escreva uma mensagem para acompanhar o presente..."
+                                    className="mt-2 w-full resize-y rounded-xl border border-[#eadbb1] px-4 py-3"
+                                  />
+                                </label>
+                                <label className="flex cursor-pointer items-start gap-3 text-sm">
+                                  <input
+                                    type="checkbox"
+                                    checked={giftOptions[address.id]?.anonymousGift ?? false}
+                                    onChange={(event) => setGiftOptions((current) => ({
+                                      ...current,
+                                      [address.id]: { ...current[address.id], anonymousGift: event.target.checked },
+                                    }))}
+                                    className="mt-1 h-4 w-4"
+                                  />
+                                  <span>Não revelar meu nome ao destinatário</span>
+                                </label>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  <Link href="/conta" className="inline-block text-sm font-bold text-[#8d6f1d] underline">Gerenciar minha lista de endereços</Link>
+                  <label className="block text-sm font-semibold">Data preferida de entrega
+                    <input type="date" value={form.deliveryDate} onChange={(event) => change("deliveryDate", event.target.value)} className="mt-2 w-full rounded-xl border border-[#eadbb1] px-4 py-3 sm:max-w-xs" />
+                  </label>
+                  {selectedAddresses.length > 0 && (
+                    <p className={`text-sm ${allocationIsComplete ? "text-[#355b31]" : "text-[#9b3b32]"}`} role="status">
+                      {allocationIsComplete ? "Todos os produtos estão distribuídos." : "Distribua todas as quantidades e envie ao menos um produto para cada endereço selecionado."}
+                    </p>
                   )}
-                </label>
-                <label className="text-sm font-semibold">Data preferida
-                  <input type="date" value={form.deliveryDate} onChange={(event) => change("deliveryDate", event.target.value)} className="mt-2 w-full rounded-xl border border-[#eadbb1] px-4 py-3" />
-                </label>
-              </div>
+                </div>
               )}
-              {fulfillmentMethod === "DELIVERY" && (
-              <p className="mt-5 text-sm text-[#6a5555]">
-                {shippingLoading ? "Calculando a taxa para este endereço..." : "A taxa aparece automaticamente após preencher o endereço."}
-              </p>
-              )}
-              {shippingMessage && <p role="status" className="mt-3 text-sm font-semibold text-[#355b31]">{shippingMessage}</p>}
             </div>
 
             <div className="rounded-[24px] border border-[#eadbb1] bg-white p-6">
@@ -388,19 +460,26 @@ export default function CheckoutPage() {
                   <span>{price(Number(item.price) * item.quantity)}</span>
                 </div>
               ))}
-              <div className="border-t border-[#594143] pt-3">
-                <div className="flex justify-between">
-                  <span>{fulfillmentMethod === "PICKUP" ? "Retirada" : "Entrega"}</span>
-                  <span>{finalDeliveryFee === null ? "Aguardando endereço" : price(finalDeliveryFee)}</span>
+              {fulfillmentMethod === "DELIVERY" && selectedAddresses.map((address) => (
+                <div key={address.id} className="flex justify-between gap-3">
+                  <span>Entrega · {address.recipientName}</span>
+                  <span>{activeDeliveryQuotes[address.id]?.fee === undefined ? "Calculando" : price(activeDeliveryQuotes[address.id].fee!)}</span>
                 </div>
-              </div>
+              ))}
+              {giftFee > 0 && (
+                <div className="flex justify-between">
+                  <span>Taxa de presente</span>
+                  <span>{price(giftFee)}</span>
+                </div>
+              )}
+              {fulfillmentMethod === "PICKUP" && <div className="flex justify-between"><span>Retirada</span><span>Grátis</span></div>}
             </div>
             <div className="mt-5 flex justify-between text-lg font-bold">
               <span>Total</span>
-              <span>{finalDeliveryFee === null ? "—" : price(subtotal + finalDeliveryFee)}</span>
+              <span>{fulfillmentMethod === "PICKUP" || quotesAreReady ? price(finalTotal) : "—"}</span>
             </div>
             {error && <p role="alert" className="mt-4 rounded-xl bg-[#7c3f3b] px-3 py-2 text-xs">{error}</p>}
-            <button disabled={loading || shippingLoading || !user || (fulfillmentMethod === "DELIVERY" && deliveryFee === null) || !onlineOrderOpen} className="mt-6 w-full rounded-2xl bg-[#f3d77d] px-5 py-3 font-bold text-[#2d1d1e] disabled:opacity-50">
+            <button disabled={loading || !user || (fulfillmentMethod === "DELIVERY" && (!allocationIsComplete || !quotesAreReady)) || !onlineOrderOpen} className="mt-6 w-full rounded-2xl bg-[#f3d77d] px-5 py-3 font-bold text-[#2d1d1e] disabled:opacity-50">
               {loading ? "Enviando pedido..." : onlineOrderOpen ? "Confirmar pedido" : "Pedidos online fechados"}
             </button>
           </aside>

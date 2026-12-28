@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "prisma generate && tsc && node -e \"require('node:fs').cpSync('generated/prisma', 'dist/generated/prisma', { recursive: true })\"",
-    "test": "tsx --test src/services/whatsapp-catalog.service.test.ts",
+    "test": "tsx --test src/services/whatsapp-catalog.service.test.ts src/utils/order-allocation.test.ts",
     "start": "node dist/src/server.js"
   },
   "type": "module",

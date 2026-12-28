@@ -26,9 +26,14 @@ type Order = {
   addressNumber: string;
   neighborhood: string;
   city: string;
+  recipientName?: string | null;
   recipientMessage?: string | null;
   anonymousGift?: boolean;
+  subtotal: number | string;
+  deliveryFee: number | string;
+  giftFee: number | string;
   items: { id: string; name: string; quantity: number; price: number | string }[];
+  relatedOrders?: Order[];
 };
 
 export default function OrderPage({ params }: { params: Promise<{ id: string }> }) {
@@ -53,15 +58,20 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
 
   const whatsappLink = useMemo(() => {
     if (!order) return null;
+    const orders = order.relatedOrders ?? [order];
     const number = getWhatsAppNumber(storefront.whatsappPhone);
     if (!number) return null;
     const paymentLabel = order.paymentMethod === "PIX" ? "Pix"
       : order.paymentMethod === "PAYMENT_LINK" ? "link de pagamento"
         : "atendimento WhatsApp";
-    const items = order.items.map((item) => `${item.quantity}x ${item.name}`).join("\n");
-    const fulfillment = order.fulfillmentMethod === "PICKUP"
+    const items = orders.flatMap((recipientOrder) => [
+      recipientOrder.recipientName ? `Destinatário: ${recipientOrder.recipientName}` : "",
+      ...recipientOrder.items.map((item) => `${item.quantity}x ${item.name}`),
+    ].filter(Boolean)).join("\n");
+    const fulfillment = orders.map((recipientOrder) => recipientOrder.fulfillmentMethod === "PICKUP"
       ? `Retirada na loja (${storefront.storeAddress})`
-      : `Entrega: ${order.address}, ${order.addressNumber}, ${order.neighborhood} - ${order.city}`;
+      : `Entrega para ${recipientOrder.recipientName || "destinatário"}: ${recipientOrder.address}, ${recipientOrder.addressNumber}, ${recipientOrder.neighborhood} - ${recipientOrder.city}`).join("\n");
+    const total = orders.reduce((sum, recipientOrder) => sum + Number(recipientOrder.total), 0);
     const message = [
       "Olá! Gostaria de concluir o pagamento deste pedido:",
       `Pedido: ${order.id}`,
@@ -70,7 +80,7 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
       `Itens:\n${items}`,
       fulfillment,
       `Forma de pagamento: ${paymentLabel}`,
-      `Total: ${price(order.total)}`,
+      `Total: ${price(total)}`,
     ].join("\n");
     return `https://wa.me/${number}?text=${encodeURIComponent(message)}`;
   }, [order, storefront.storeAddress, storefront.whatsappPhone]);
@@ -83,6 +93,8 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
   }
 
   const current = steps.findIndex((step) => step.key === order.status);
+  const relatedOrders = order.relatedOrders ?? [order];
+  const total = relatedOrders.reduce((sum, relatedOrder) => sum + Number(relatedOrder.total), 0);
   return (
     <div className="min-h-screen bg-[#f7f4f0] text-[#2d1d1e]">
       <StoreHeader />
@@ -104,18 +116,30 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
           </div>
         </section>
         <section className="mt-6 rounded-[24px] border border-[#eadbb1] bg-white p-6">
-          <h2 className="text-xl font-semibold">Resumo</h2>
-          <div className="mt-5 space-y-3">
-            {order.items.map((item) => <div key={item.id} className="flex justify-between text-sm"><span>{item.quantity}x {item.name}</span><span>{price(Number(item.price) * item.quantity)}</span></div>)}
+          <h2 className="text-xl font-semibold">Resumo da compra</h2>
+          <div className="mt-5 space-y-5">
+            {relatedOrders.map((recipientOrder) => (
+              <div key={recipientOrder.id} className="border-b border-[#eadbb1] pb-5 last:border-0 last:pb-0">
+                <h3 className="font-semibold">{recipientOrder.recipientName ? `Para ${recipientOrder.recipientName}` : "Retirada na loja"}</h3>
+                <p className="mt-1 text-sm text-[#6a5555]">
+                  {recipientOrder.fulfillmentMethod === "PICKUP"
+                    ? `Retirada na loja: ${storefront.storeAddress}${storefront.storeAddressReference ? ` (${storefront.storeAddressReference})` : ""}.`
+                    : `Entrega em: ${recipientOrder.address}, ${recipientOrder.addressNumber}, ${recipientOrder.neighborhood} - ${recipientOrder.city}.`}
+                </p>
+                <div className="mt-3 space-y-2">
+                  {recipientOrder.items.map((item) => <div key={item.id} className="flex justify-between text-sm"><span>{item.quantity}x {item.name}</span><span>{price(Number(item.price) * item.quantity)}</span></div>)}
+                </div>
+                <div className="mt-3 space-y-1 text-sm text-[#6a5555]">
+                  <div className="flex justify-between"><span>Subtotal</span><span>{price(recipientOrder.subtotal)}</span></div>
+                  <div className="flex justify-between"><span>Entrega</span><span>{price(recipientOrder.deliveryFee)}</span></div>
+                  {Number(recipientOrder.giftFee) > 0 && <div className="flex justify-between"><span>Taxa de presente</span><span>{price(recipientOrder.giftFee)}</span></div>}
+                </div>
+                {recipientOrder.recipientMessage && <p className="mt-4 rounded-xl bg-[#fff8e5] p-4 text-sm"><strong>Mensagem para o destinatário:</strong><br />{recipientOrder.recipientMessage}</p>}
+                {recipientOrder.anonymousGift && <p className="mt-3 text-sm font-semibold text-[#8d6f1d]">Pedido enviado como presente anônimo.</p>}
+              </div>
+            ))}
           </div>
-          <div className="mt-5 flex justify-between border-t border-[#eadbb1] pt-4 font-bold"><span>Total</span><span>{price(order.total)}</span></div>
-          <p className="mt-5 text-sm text-[#6a5555]">
-            {order.fulfillmentMethod === "PICKUP"
-              ? `Retirada na loja: ${storefront.storeAddress}${storefront.storeAddressReference ? ` (${storefront.storeAddressReference})` : ""}.`
-              : `Entrega em: ${order.address}, ${order.addressNumber}, ${order.neighborhood} - ${order.city}.`}
-          </p>
-          {order.recipientMessage && <p className="mt-4 rounded-xl bg-[#fff8e5] p-4 text-sm"><strong>Mensagem para o destinatário:</strong><br />{order.recipientMessage}</p>}
-          {order.anonymousGift && <p className="mt-3 text-sm font-semibold text-[#8d6f1d]">Pedido enviado como presente anônimo.</p>}
+          <div className="mt-5 flex justify-between border-t border-[#eadbb1] pt-4 font-bold"><span>Total da compra</span><span>{price(total)}</span></div>
         </section>
         <section className="mt-6 rounded-[24px] border border-[#eadbb1] bg-white p-6">
           <h2 className="text-xl font-semibold">Concluir pagamento</h2>
