@@ -29,6 +29,7 @@ type Order = {
   recipientName?: string | null;
   recipientMessage?: string | null;
   anonymousGift?: boolean;
+  paymentInstructions?: string | null;
   subtotal: number | string;
   deliveryFee: number | string;
   giftFee: number | string;
@@ -132,7 +133,7 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
                 <div className="mt-3 space-y-1 text-sm text-[#6a5555]">
                   <div className="flex justify-between"><span>Subtotal</span><span>{price(recipientOrder.subtotal)}</span></div>
                   <div className="flex justify-between"><span>Entrega</span><span>{price(recipientOrder.deliveryFee)}</span></div>
-                  {Number(recipientOrder.giftFee) > 0 && <div className="flex justify-between"><span>Taxa de presente</span><span>{price(recipientOrder.giftFee)}</span></div>}
+                  {Number(recipientOrder.giftFee) > 0 && <div className="flex justify-between"><span>Impressão de mensagem</span><span>{price(recipientOrder.giftFee)}</span></div>}
                 </div>
                 {recipientOrder.recipientMessage && <p className="mt-4 rounded-xl bg-[#fff8e5] p-4 text-sm"><strong>Mensagem para o destinatário:</strong><br />{recipientOrder.recipientMessage}</p>}
                 {recipientOrder.anonymousGift && <p className="mt-3 text-sm font-semibold text-[#8d6f1d]">Pedido enviado como presente anônimo.</p>}
@@ -144,9 +145,22 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
         <section className="mt-6 rounded-[24px] border border-[#eadbb1] bg-white p-6">
           <h2 className="text-xl font-semibold">Concluir pagamento</h2>
           <p className="mt-2 text-sm text-[#6a5555]">A equipe confirmará o pagamento e o pedido. A loja recebe pedidos online das 8h às 17h, horário de Brasília.</p>
-          {order.paymentMethod === "PIX" && <p className="mt-4 break-all rounded-xl bg-[#fff8e5] p-4 text-sm"><strong>Chave Pix:</strong> {storefront.pixKey || "A equipe enviará os dados de pagamento pelo WhatsApp."}</p>}
-          {order.paymentMethod === "PAYMENT_LINK" && storefront.paymentLink && (
-            <a href={storefront.paymentLink} target="_blank" rel="noreferrer" className="mt-4 inline-flex rounded-full border border-[#d9c074] px-5 py-3 text-sm font-bold text-[#6d5118]">Abrir link de pagamento</a>
+          {relatedOrders.some((recipientOrder) => recipientOrder.paymentInstructions) ? (
+            <div className="mt-4 space-y-3">
+              {relatedOrders.filter((recipientOrder) => recipientOrder.paymentInstructions).map((recipientOrder) => (
+                <div key={recipientOrder.id} className="rounded-xl bg-[#fff8e5] p-4 text-sm">
+                  <strong>Instruções da loja{recipientOrder.recipientName ? ` · ${recipientOrder.recipientName}` : ""}:</strong>
+                  <p className="mt-2 whitespace-pre-wrap">{recipientOrder.paymentInstructions}</p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <>
+              {order.paymentMethod === "PIX" && <p className="mt-4 break-all rounded-xl bg-[#fff8e5] p-4 text-sm"><strong>Chave Pix:</strong> {storefront.pixKey || "A equipe enviará os dados de pagamento pelo WhatsApp."}</p>}
+              {order.paymentMethod === "PAYMENT_LINK" && storefront.paymentLink && (
+                <a href={storefront.paymentLink} target="_blank" rel="noreferrer" className="mt-4 inline-flex rounded-full border border-[#d9c074] px-5 py-3 text-sm font-bold text-[#6d5118]">Abrir link de pagamento</a>
+              )}
+            </>
           )}
           {whatsappLink ? (
             <a href={whatsappLink} target="_blank" rel="noreferrer" className="mt-4 flex w-full justify-center rounded-full bg-[#2d1d1e] px-5 py-3 text-sm font-bold text-white">

@@ -65,6 +65,17 @@ function emailContent(template: string, payload: NotificationPayload) {
       html: `<div style="font-family:Arial,sans-serif;color:#2d1d1e;max-width:560px;margin:auto;padding:28px"><h1 style="font-size:24px">Pedido recebido</h1><p>Olá, ${name}! Recebemos seu pedido <strong>${orderId}</strong>.</p><ul>${itemsHtml}</ul><p>Total: <strong>${total}</strong><br>Modalidade: ${fulfillment}<br>Contato: ${contact}<br>Endereço: ${address}<br>Pagamento: ${paymentMethod}</p><p>Nossa equipe entrará em contato para confirmar o pagamento. Obrigado por escolher a Paty Flores.</p></div>`,
     };
   }
+  if (template === "order-payment-instructions") {
+    const name = escapeHtml(payload.customerName);
+    const orderId = escapeHtml(payload.orderId);
+    const paymentMethod = escapeHtml(payload.paymentMethod);
+    const instructions = escapeHtml(payload.paymentInstructions);
+    return {
+      subject: `Pagamento do pedido ${String(payload.orderId ?? "")} | Paty Flores`,
+      text: `Olá, ${String(payload.customerName ?? "")}! Seguem as instruções de pagamento do pedido ${String(payload.orderId ?? "")}.\nForma de pagamento: ${String(payload.paymentMethod ?? "")}\n\n${String(payload.paymentInstructions ?? "")}`,
+      html: `<div style="font-family:Arial,sans-serif;color:#2d1d1e;max-width:560px;margin:auto;padding:28px"><h1 style="font-size:24px">Instruções de pagamento</h1><p>Olá, ${name}! Seguem as instruções de pagamento do pedido <strong>${orderId}</strong>.</p><p>Forma de pagamento: <strong>${paymentMethod}</strong></p><p style="white-space:pre-wrap">${instructions}</p></div>`,
+    };
+  }
   if (template === "price-change") {
     const name = escapeHtml(payload.name);
     const oldPrice = escapeHtml(payload.oldPrice);
@@ -273,6 +284,34 @@ export async function enqueueOrderConfirmation(
   };
   await transaction.notificationOutbox.createMany({
     data: [...recipients].map((recipient) => ({ channel: "EMAIL" as const, recipient, template: "order-confirmation", payload })),
+  });
+}
+
+export async function enqueueOrderPaymentInstructions(
+  transaction: Prisma.TransactionClient,
+  order: {
+    id: string;
+    customerName: string;
+    customerEmail: string;
+    paymentMethod: string;
+    paymentInstructions: string;
+  },
+) {
+  const paymentMethod = order.paymentMethod === "PIX" ? "Pix"
+    : order.paymentMethod === "PAYMENT_LINK" ? "Link de pagamento"
+      : "Pagamento pelo WhatsApp";
+  await transaction.notificationOutbox.create({
+    data: {
+      channel: "EMAIL",
+      recipient: order.customerEmail,
+      template: "order-payment-instructions",
+      payload: {
+        orderId: order.id,
+        customerName: order.customerName,
+        paymentMethod,
+        paymentInstructions: order.paymentInstructions,
+      },
+    },
   });
 }
 

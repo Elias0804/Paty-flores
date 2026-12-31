@@ -59,8 +59,24 @@ router.post("/validate-cep", async (req, res, next) => {
 router.use(requireAuth);
 
 router.get("/", async (req: AuthenticatedRequest, res, next) => {
-  try { return res.json(await prisma.address.findMany({ where: { userId: req.user!.id }, orderBy: { createdAt: "desc" } })); }
-  catch (error) { next(error); }
+  try {
+    const addresses = await prisma.address.findMany({
+      where: { userId: req.user!.id },
+      orderBy: { createdAt: "desc" },
+    });
+    const addressesWithDeliveryRates = await Promise.all(addresses.map(async (address) => {
+      const exclusion = await findDeliveryExclusion(address.neighborhood, address.street);
+      const deliveryRate = exclusion ? null : await calculateShipping(address.neighborhood, address.street);
+      return {
+        ...address,
+        deliveryRate,
+        deliveryUnavailable: exclusion
+          ? `Não realizamos entregas para ${exclusion.location}.`
+          : deliveryRate ? null : "Ainda não há taxa cadastrada para este bairro ou rua.",
+      };
+    }));
+    return res.json(addressesWithDeliveryRates);
+  } catch (error) { next(error); }
 });
 
 router.post("/", async (req: AuthenticatedRequest, res, next) => {
@@ -108,7 +124,15 @@ router.delete("/:id", async (req: AuthenticatedRequest, res, next) => {
 
 router.post("/quote", async (req: AuthenticatedRequest, res, next) => {
   try {
-    const data = addressSchema.omit({ label: true, recipientName: true }).parse(req.body);
+    const data = z.object({
+      street: z.string().min(3),
+      neighborhood: z.string().min(2),
+      city: z.string().trim().refine((city) => city.toLocaleLowerCase("pt-BR") === "rio de janeiro", {
+        message: "Atendemos somente endereços na cidade do Rio de Janeiro.",
+      }),
+      state: z.literal("RJ"),
+      postalCode: z.string().min(5),
+    }).parse(req.body);
     const exclusion = await findDeliveryExclusion(data.neighborhood, data.street);
     if (exclusion) {
       return res.status(422).json({ message: `Não realizamos entregas para ${exclusion.location}. Escolha a retirada na loja ou fale com a equipe.` });

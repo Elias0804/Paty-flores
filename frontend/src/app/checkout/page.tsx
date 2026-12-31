@@ -23,6 +23,8 @@ type SavedAddress = {
   postalCode: string;
   recipientMessage?: string | null;
   anonymousGift?: boolean;
+  deliveryRate?: { fee: number | string; method: "street" | "neighborhood"; location: string } | null;
+  deliveryUnavailable?: string | null;
 };
 
 type GiftOptions = { gift: boolean; recipientMessage: string; anonymousGift: boolean };
@@ -129,7 +131,13 @@ export default function CheckoutPage() {
         const response = await fetch(`${API_URL}/api/addresses/quote`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify(address),
+          body: JSON.stringify({
+            street: address.street,
+            neighborhood: address.neighborhood,
+            city: address.city,
+            state: address.state,
+            postalCode: address.postalCode,
+          }),
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.message || "Não foi possível calcular a entrega.");
@@ -150,7 +158,10 @@ export default function CheckoutPage() {
       0,
     ) === item.quantity);
   const recipientDeliveryFee = selectedAddresses.reduce((sum, address) => sum + (activeDeliveryQuotes[address.id]?.fee ?? 0), 0);
-  const giftFee = selectedAddresses.reduce((sum, address) => sum + (giftOptions[address.id]?.gift ? GIFT_FEE : 0), 0);
+  const giftFee = selectedAddresses.reduce((sum, address) => {
+    const options = giftOptions[address.id];
+    return sum + (options?.gift && options.recipientMessage.trim() ? GIFT_FEE : 0);
+  }, 0);
   const quotesAreReady = selectedAddresses.length > 0 && selectedAddresses.every((address) =>
     activeDeliveryQuotes[address.id]?.fee !== undefined && !activeDeliveryQuotes[address.id]?.error,
   );
@@ -349,6 +360,16 @@ export default function CheckoutPage() {
                             <span className="mt-1 block text-[#6a5555]">{address.street}, {address.number}{address.complement ? `, ${address.complement}` : ""}<br />{address.neighborhood}, {address.city} · CEP {address.postalCode}</span>
                           </span>
                         </label>
+                        <p className={`mt-2 text-sm ${selected && quote?.error ? "text-[#9b3b32]" : "text-[#355b31]"}`} role={selected && quote?.error ? "alert" : "status"}>
+                          {selected
+                            ? quote?.error ?? (quote?.fee !== undefined
+                              ? `Entrega: ${price(quote.fee)}`
+                              : "Consultando a taxa cadastrada...")
+                            : address.deliveryRate
+                              ? `Entrega: ${price(address.deliveryRate.fee)} · Taxa por ${address.deliveryRate.method === "street" ? "rua" : "bairro"} (${address.deliveryRate.location})`
+                              : address.deliveryUnavailable ?? "Taxa de entrega não cadastrada."}
+                        </p>
+                        {selected && quote?.error && <button type="button" onClick={() => setQuoteRefresh((current) => current + 1)} className="mt-2 text-xs font-bold text-[#8d6f1d] underline">Tentar consultar novamente</button>}
                         {selected && (
                           <div className="mt-4 border-t border-[#eadbb1] pt-4">
                             <p className="text-sm font-semibold">Produtos para {address.recipientName}</p>
@@ -372,10 +393,6 @@ export default function CheckoutPage() {
                                 );
                               })}
                             </div>
-                            <p className={`mt-3 text-xs ${quote?.error ? "text-[#9b3b32]" : "text-[#6a5555]"}`} role={quote?.error ? "alert" : "status"}>
-                              {quote?.error ? quote.error : quote?.fee !== undefined ? `Entrega: ${price(quote.fee)}` : "Calculando a entrega..."}
-                            </p>
-                            {quote?.error && <button type="button" onClick={() => setQuoteRefresh((current) => current + 1)} className="mt-2 text-xs font-bold text-[#8d6f1d] underline">Tentar calcular novamente</button>}
                             <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-xl border border-[#eadbb1] p-3 text-sm">
                               <input
                                 type="checkbox"
@@ -386,7 +403,7 @@ export default function CheckoutPage() {
                                 }))}
                                 className="mt-1 h-4 w-4"
                               />
-                              <span><strong>Enviar como presente (+ {price(GIFT_FEE)})</strong><span className="mt-1 block text-xs text-[#6a5555]">A taxa é cobrada uma vez para este endereço.</span></span>
+                              <span><strong>Enviar como presente</strong><span className="mt-1 block text-xs text-[#6a5555]">A impressão da mensagem custa {price(GIFT_FEE)} por endereço; sem mensagem não há cobrança.</span></span>
                             </label>
                             {gift && (
                               <div className="mt-3 space-y-3">
@@ -403,6 +420,9 @@ export default function CheckoutPage() {
                                     className="mt-2 w-full resize-y rounded-xl border border-[#eadbb1] px-4 py-3"
                                   />
                                 </label>
+                                {giftOptions[address.id]?.recipientMessage.trim() && (
+                                  <p className="text-xs font-semibold text-[#8d6f1d]">Taxa de impressão desta mensagem: {price(GIFT_FEE)}</p>
+                                )}
                                 <label className="flex cursor-pointer items-start gap-3 text-sm">
                                   <input
                                     type="checkbox"
@@ -445,9 +465,16 @@ export default function CheckoutPage() {
                   </label>
                 ))}
               </div>
-              <p className="mt-4 text-xs text-[#6a5555]">O pagamento será confirmado pela equipe após a revisão do pedido.</p>
+              <p className="mt-4 text-xs text-[#6a5555]">Ao enviar, o pedido ficará disponível no painel da loja. A equipe poderá responder com a forma e as instruções de pagamento.</p>
               {form.paymentMethod === "PIX" && <p className="mt-2 break-all text-sm"><strong>Chave Pix:</strong> {storefront.pixKey || "A equipe enviará os dados após confirmar o pedido."}</p>}
               {form.paymentMethod === "PAYMENT_LINK" && <p className="mt-2 text-sm">{storefront.paymentLink ? "O link de pagamento será exibido após criar o pedido." : "A equipe enviará um link após confirmar o pedido."}</p>}
+              <button
+                type="submit"
+                disabled={loading || !user || (fulfillmentMethod === "DELIVERY" && (!allocationIsComplete || !quotesAreReady)) || !onlineOrderOpen}
+                className="mt-5 w-full rounded-2xl bg-[#2d1d1e] px-5 py-3.5 font-bold text-white disabled:opacity-50"
+              >
+                {loading ? "Enviando pedido..." : "Finalizar compra"}
+              </button>
             </div>
           </section>
 
@@ -463,12 +490,12 @@ export default function CheckoutPage() {
               {fulfillmentMethod === "DELIVERY" && selectedAddresses.map((address) => (
                 <div key={address.id} className="flex justify-between gap-3">
                   <span>Entrega · {address.recipientName}</span>
-                  <span>{activeDeliveryQuotes[address.id]?.fee === undefined ? "Calculando" : price(activeDeliveryQuotes[address.id].fee!)}</span>
+                  <span>{activeDeliveryQuotes[address.id]?.fee === undefined ? "Consultando" : price(activeDeliveryQuotes[address.id].fee!)}</span>
                 </div>
               ))}
               {giftFee > 0 && (
                 <div className="flex justify-between">
-                  <span>Taxa de presente</span>
+                  <span>Impressão de mensagem</span>
                   <span>{price(giftFee)}</span>
                 </div>
               )}
@@ -479,9 +506,7 @@ export default function CheckoutPage() {
               <span>{fulfillmentMethod === "PICKUP" || quotesAreReady ? price(finalTotal) : "—"}</span>
             </div>
             {error && <p role="alert" className="mt-4 rounded-xl bg-[#7c3f3b] px-3 py-2 text-xs">{error}</p>}
-            <button disabled={loading || !user || (fulfillmentMethod === "DELIVERY" && (!allocationIsComplete || !quotesAreReady)) || !onlineOrderOpen} className="mt-6 w-full rounded-2xl bg-[#f3d77d] px-5 py-3 font-bold text-[#2d1d1e] disabled:opacity-50">
-              {loading ? "Enviando pedido..." : onlineOrderOpen ? "Confirmar pedido" : "Pedidos online fechados"}
-            </button>
+            <p className="mt-4 text-center text-xs text-[#eadfdb]">Envie o pedido pelo bloco Forma de pagamento.</p>
           </aside>
         </form>
       </main>

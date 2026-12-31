@@ -36,6 +36,12 @@ async function ensureDefaultAdmin() {
       console.warn(
         "The configured admin email already belongs to a non-admin user. No permissions were changed."
       );
+    } else if (!(await bcrypt.compare(adminPassword, existingAdmin.password))) {
+      await prisma.user.update({
+        where: { id: existingAdmin.id },
+        data: { password: await bcrypt.hash(adminPassword, 12) },
+      });
+      console.log("Configured administrator password synchronized.");
     } else {
       console.log("Configured administrator already exists.");
     }

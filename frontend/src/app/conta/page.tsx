@@ -21,6 +21,8 @@ type Address = {
   postalCode: string;
   recipientMessage?: string | null;
   anonymousGift?: boolean;
+  deliveryRate?: { fee: number | string; method: "street" | "neighborhood"; location: string } | null;
+  deliveryUnavailable?: string | null;
 };
 type Order = {
   id: string;
@@ -276,7 +278,7 @@ export default function AccountPage() {
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || "Não foi possível salvar o endereço.");
-      setAddresses((current) => [result.address, ...current]);
+      setAddresses((current) => [{ ...result.address, deliveryRate: result.shipping, deliveryUnavailable: null }, ...current]);
       setAddressForm(emptyAddress);
       setCepStatus("idle");
       setCepMessage("");
@@ -521,6 +523,9 @@ export default function AccountPage() {
                     <div>
                       <strong>{address.label} · {address.recipientName}</strong>
                       <p className="mt-1 text-sm text-[#6a5555]">{address.street}, {address.number}{address.complement ? `, ${address.complement}` : ""}<br />{address.neighborhood}, {address.city}<br />CEP {address.postalCode}</p>
+                      {address.deliveryRate
+                        ? <p className="mt-2 text-sm font-semibold text-[#355b31]">Entrega: {price(address.deliveryRate.fee)} · Taxa por {address.deliveryRate.method === "street" ? "rua" : "bairro"} ({address.deliveryRate.location})</p>
+                        : <p className="mt-2 text-sm text-[#9b3b32]">{address.deliveryUnavailable ?? "Taxa de entrega não cadastrada."}</p>}
                       {address.recipientMessage && <p className="mt-2 text-sm text-[#6a5555]"><strong>Mensagem:</strong> {address.recipientMessage}</p>}
                       {address.anonymousGift && <p className="mt-1 text-xs font-semibold text-[#8d6f1d]">Pedido anônimo</p>}
                     </div>

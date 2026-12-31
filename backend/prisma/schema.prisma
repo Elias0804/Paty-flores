@@ -181,6 +181,7 @@ model Order {
   anonymousGift    Boolean  @default(false)
   giftFee       Decimal     @default(0) @db.Decimal(10, 2)
   orderGroupId  String?
+  paymentInstructions String?
   deliveryDate  DateTime?
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt

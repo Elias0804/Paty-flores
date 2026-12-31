@@ -8,7 +8,8 @@ import { calculateShipping, findDeliveryExclusion } from "../utils/shipping.js";
 import { getRouteId } from "../utils/route-param.js";
 import { defaultStorefront, parseStorefrontSettings } from "../utils/storefront-settings.js";
 import { getOrderAllocationError } from "../utils/order-allocation.js";
-import { enqueueOrderConfirmation } from "../services/notification.service.js";
+import { getMessagePrintingFee } from "../utils/message-printing-fee.js";
+import { enqueueOrderConfirmation, enqueueOrderPaymentInstructions } from "../services/notification.service.js";
 
 const router = Router();
 type ProductRecord = { id: string; name: string; price: Prisma.Decimal; stock: number };
@@ -135,13 +136,14 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res, next) => {
         if (!shipping) {
           return res.status(422).json({ message: `Ainda não há taxa cadastrada para o endereço de ${address.recipientName}. Fale com a loja para confirmar a entrega.` });
         }
+        const recipientMessage = recipient.gift ? recipient.recipientMessage?.trim() || null : null;
         preparedRecipients.push({
           address,
           lineItems,
           subtotal,
           deliveryFee: shipping.fee,
-          giftFee: recipient.gift ? 5 : 0,
-          recipientMessage: recipient.gift ? recipient.recipientMessage?.trim() || null : null,
+          giftFee: getMessagePrintingFee(recipientMessage),
+          recipientMessage,
           anonymousGift: recipient.gift && (recipient.anonymousGift ?? false),
         });
       }
@@ -230,6 +232,10 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res, next) => {
     });
 
     const subtotal = lineItems.reduce((sum, item) => sum + Number(item.product.price) * item.quantity, 0);
+    const recipientMessage = data.fulfillmentMethod === "DELIVERY"
+      ? savedAddress?.recipientMessage?.trim() || null
+      : null;
+    const giftFee = getMessagePrintingFee(recipientMessage);
     const shippingAddress = data.fulfillmentMethod === "PICKUP"
       ? {
         street: `${settings.storeAddress}${settings.storeAddressReference ? ` (${settings.storeAddressReference})` : ""}`,
@@ -283,12 +289,13 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res, next) => {
           postalCode: shippingAddress.postalCode,
           recipientName: savedAddress?.recipientName ?? null,
           paymentMethod: data.paymentMethod,
-          recipientMessage: data.fulfillmentMethod === "DELIVERY" ? savedAddress?.recipientMessage ?? null : null,
+          recipientMessage,
           anonymousGift: data.fulfillmentMethod === "DELIVERY" ? savedAddress?.anonymousGift ?? false : false,
+          giftFee,
           deliveryDate: data.deliveryDate ? new Date(`${data.deliveryDate}T12:00:00`) : null,
           subtotal,
           deliveryFee,
-          total: subtotal + deliveryFee,
+          total: subtotal + deliveryFee + giftFee,
           items: { create: lineItems.map(({ product, quantity }) => ({ productId: product.id, name: product.name, price: product.price, quantity })) },
         },
         include: orderInclude,
@@ -334,6 +341,40 @@ router.get("/:id", requireAuth, async (req: AuthenticatedRequest, res, next) => 
       include: orderInclude,
     });
     return res.json({ ...order, relatedOrders });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.patch("/:id/payment-instructions", requireAuth, requireAdmin, async (req, res, next) => {
+  try {
+    const id = getRouteId(req, res);
+    if (!id) return;
+    const data = z.object({
+      paymentMethod: z.enum(["PIX", "WHATSAPP", "PAYMENT_LINK"]),
+      paymentInstructions: z.string().trim().min(1).max(2000),
+    }).parse(req.body);
+    const currentOrder = await prisma.order.findUnique({
+      where: { id },
+      select: { id: true, customerName: true, customerEmail: true },
+    });
+    if (!currentOrder) return res.status(404).json({ message: "Pedido não encontrado." });
+
+    const order = await prisma.$transaction(async (transaction) => {
+      const updatedOrder = await transaction.order.update({
+        where: { id },
+        data,
+      });
+      await enqueueOrderPaymentInstructions(transaction, {
+        id: updatedOrder.id,
+        customerName: currentOrder.customerName,
+        customerEmail: currentOrder.customerEmail,
+        paymentMethod: data.paymentMethod,
+        paymentInstructions: data.paymentInstructions,
+      });
+      return transaction.order.findUniqueOrThrow({ where: { id }, include: orderInclude });
+    });
+    return res.json(order);
   } catch (error) {
     return next(error);
   }

@@ -36,7 +36,9 @@ export default function RegisterPage() {
       window.dispatchEvent(new Event("auth-updated"));
       router.push("/conta");
     } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : "Não foi possível criar sua conta.");
+      setError(submitError instanceof TypeError
+        ? "Não foi possível conectar à API. Inicie o backend na porta 4000 e tente novamente."
+        : submitError instanceof Error ? submitError.message : "Não foi possível criar sua conta.");
     } finally {
       setLoading(false);
     }
