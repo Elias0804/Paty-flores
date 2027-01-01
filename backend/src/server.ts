@@ -63,19 +63,32 @@ async function ensureDefaultAdmin() {
   console.log("Configured administrator created successfully.");
 }
 
+
 async function startServer() {
   const port = Number(process.env.PORT ?? 4000);
 
+  console.log("[STARTUP] Starting Paty Flores API...");
+  console.log("[STARTUP] Checking database connection...");
+
   await prisma.$connect();
-  console.log("Database connection established.");
+  console.log("[STARTUP] Database connection established.");
+
+  console.log("[STARTUP] Checking default administrator...");
 
   await ensureDefaultAdmin();
+
+  console.log("[STARTUP] Administrator verification completed.");
+
+  console.log("[STARTUP] Starting notification worker...");
   startNotificationWorker();
 
+  console.log("[STARTUP] Preparing HTTP server...");
+
   app.listen(port, "0.0.0.0", () => {
-    console.log(`Paty Flores API running on port ${port}.`);
+    console.log(`[STARTUP] Paty Flores API running on port ${port}.`);
   });
 }
+
 
 startServer().catch((error: unknown) => {
   console.error("Failed to start Paty Flores API:", error);
