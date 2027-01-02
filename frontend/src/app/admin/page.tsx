@@ -5,7 +5,7 @@ import NextImage from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { API_URL } from "../../lib/store";
-import { DEFAULT_STOREFRONT_SETTINGS, type StorefrontSettings } from "../../lib/storefront";
+import { DEFAULT_STOREFRONT_SETTINGS, parseWhatsAppContact, type StorefrontSettings } from "../../lib/storefront";
 
 type Product = {
   id?: string;
@@ -241,6 +241,8 @@ export default function AdminPage() {
   const [loading, setLoading] = useState(false);
   const [savingStorefront, setSavingStorefront] = useState(false);
   const [storefrontSaveMessage, setStorefrontSaveMessage] = useState("");
+  const [savingWhatsAppContact, setSavingWhatsAppContact] = useState(false);
+  const [whatsappContactSaveMessage, setWhatsappContactSaveMessage] = useState("");
 
   useEffect(() => {
     const storedToken = localStorage.getItem("paty_token");
@@ -271,6 +273,8 @@ export default function AdminPage() {
   }, [router]);
 
   const isAdmin = useMemo(() => session?.role === "ADMIN", [session]);
+  const whatsappContactNumber = parseWhatsAppContact(storefrontSettings.whatsappPhone);
+  const whatsappContactUrl = whatsappContactNumber ? `https://wa.me/${whatsappContactNumber}` : "";
 
   async function fetchProducts(currentToken: string) {
     try {
@@ -746,6 +750,38 @@ export default function AdminPage() {
       setStorefrontSaveMessage(message);
     } finally {
       setSavingStorefront(false);
+    }
+  }
+
+  async function handleSaveWhatsAppContact(event: FormEvent) {
+    event.preventDefault();
+    if (!token) {
+      setWhatsappContactSaveMessage("Sua sessão expirou. Entre novamente para salvar o contato.");
+      return;
+    }
+
+    const whatsappPhone = parseWhatsAppContact(storefrontSettings.whatsappPhone);
+    if (!whatsappPhone) {
+      setWhatsappContactSaveMessage("Informe um telefone com DDI e DDD ou um link wa.me válido.");
+      return;
+    }
+
+    setSavingWhatsAppContact(true);
+    setWhatsappContactSaveMessage("");
+    try {
+      const response = await fetch(`${API_URL}/api/storefront`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ...storefrontSettings, whatsappPhone }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Não foi possível salvar o contato do WhatsApp.");
+      setStorefrontSettings(result);
+      setWhatsappContactSaveMessage("Contato do WhatsApp salvo.");
+    } catch (error) {
+      setWhatsappContactSaveMessage(error instanceof Error ? error.message : "Não foi possível salvar o contato do WhatsApp.");
+    } finally {
+      setSavingWhatsAppContact(false);
     }
   }
 
@@ -1344,6 +1380,47 @@ export default function AdminPage() {
                 </button>
               </div>
             </div>
+            <form onSubmit={handleSaveWhatsAppContact} className="mt-5 rounded-2xl border border-[#eadbb1] bg-[#fffdf8] p-4">
+              <label className="block text-sm font-semibold text-[#4c3b3d]">
+                Número ou link do WhatsApp comercial
+                <input
+                  type="text"
+                  value={storefrontSettings.whatsappPhone}
+                  onChange={(event) => {
+                    setStorefrontSettings((current) => ({ ...current, whatsappPhone: event.target.value }));
+                    setWhatsappContactSaveMessage("");
+                  }}
+                  placeholder="+55 21 99999-9999 ou https://wa.me/5521999999999"
+                  autoComplete="tel"
+                  className="mt-2 w-full rounded-2xl border border-[#eadbb1] bg-white px-4 py-3"
+                />
+              </label>
+              <p className="mt-2 text-xs leading-5 text-[#806b6b]">
+                Salvar este contato cria o botão para abrir uma conversa; a importação do catálogo ainda exige as credenciais Meta do servidor.
+              </p>
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <button
+                  type="submit"
+                  disabled={savingWhatsAppContact}
+                  className="rounded-full bg-[#2d1d1e] px-5 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {savingWhatsAppContact ? "Salvando..." : "Salvar contato"}
+                </button>
+                {whatsappContactUrl ? (
+                  <a
+                    href={whatsappContactUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-full border border-[#b8d7b3] bg-[#f0f8ed] px-5 py-3 text-sm font-semibold text-[#315d36]"
+                  >
+                    Abrir conversa no WhatsApp
+                  </a>
+                ) : null}
+                {whatsappContactSaveMessage ? (
+                  <p role="status" className="text-sm text-[#6a5555]">{whatsappContactSaveMessage}</p>
+                ) : null}
+              </div>
+            </form>
             <ol className="mt-5 grid gap-3 text-sm leading-6 text-[#6a5555] md:grid-cols-2">
               <li className="rounded-2xl bg-[#fffdf8] p-4"><strong>1.</strong> Tenha um catálogo de produtos no Meta Commerce Manager e copie o ID numérico do catálogo.</li>
               <li className="rounded-2xl bg-[#fffdf8] p-4"><strong>2.</strong> Crie um token de acesso no Meta for Developers com acesso de leitura ao catálogo associado ao negócio.</li>

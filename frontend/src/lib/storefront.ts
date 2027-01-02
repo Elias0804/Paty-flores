@@ -101,3 +101,26 @@ export function getWhatsAppNumber(value: string) {
   const international = digits.length === 10 || digits.length === 11 ? `55${digits}` : digits;
   return /^\d{12,15}$/.test(international) ? international : "";
 }
+
+export function parseWhatsAppContact(value: string) {
+  const contact = value.trim();
+  if (!contact) return "";
+
+  if (/^https?:\/\//i.test(contact)) {
+    try {
+      const url = new URL(contact);
+      const host = url.hostname.toLowerCase();
+      if (host === "wa.me") {
+        return getWhatsAppNumber(url.pathname.split("/").filter(Boolean)[0] ?? "");
+      }
+      if (host === "api.whatsapp.com" || host === "whatsapp.com" || host === "www.whatsapp.com") {
+        return getWhatsAppNumber(url.searchParams.get("phone") ?? "");
+      }
+      return "";
+    } catch {
+      return "";
+    }
+  }
+
+  return getWhatsAppNumber(contact);
+}
